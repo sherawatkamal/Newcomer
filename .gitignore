@@ -1,8 +1,13 @@
-node_modules/
+.venv/
+__pycache__/
+*.egg-info/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+build/
 dist/
-coverage/
+node_modules/
 *.log
-*.tgz
 .DS_Store
 
 # Secrets. Never commit these.
