@@ -148,6 +148,9 @@ sample repos must cover both languages too.
   git history or config. (Built in step 3.)
 - Fixtures live inside this repo, so they are not git roots. Tests copy each one
   to a temp folder and run `git init` there first.
+  Each broken one has exactly one problem, and nothing inside a fixture may hint
+  that it is a test or what is wrong. The answers are in
+  `tests/fixture_answers.py`, so they never reach a container.
 - Reports go to `~/.newcomer/reports/`, with `--out` to change it.
 - Containers expire on their own, and each run removes expired leftovers, in
   case Newcomer is killed with `kill -9`.

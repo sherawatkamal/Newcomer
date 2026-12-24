@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pixkind"
+version = "0.3.0"
+description = "Print the real format of image files"
+requires-python = ">=3.10,<3.13"
+
+[project.scripts]
+pixkind = "pixkind.cli:main"
+
+[tool.setuptools]
+packages = ["pixkind"]

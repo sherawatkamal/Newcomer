@@ -1,0 +1,14 @@
+{
+  "name": "margin-notes",
+  "version": "1.2.0",
+  "description": "Show a folder of Markdown notes as web pages",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "marked": "18.4.4"
+  }
+}

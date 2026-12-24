@@ -1,0 +1,12 @@
+{
+  "name": "tallycsv",
+  "version": "0.4.1",
+  "description": "Add up a CSV column, grouped by another column",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "bin": { "tallycsv": "bin/tallycsv.js" },
+  "dependencies": {
+    "csv-parse": "7.0.3"
+  }
+}
