@@ -159,3 +159,22 @@ def test_a_missing_ollama_model_says_how_to_get_it() -> None:
     transport, _ = ollama(1, status=404)
     with pytest.raises(UserError, match="ollama pull q:9b"):
         asyncio.run(prepare_ollama("http://localhost:1/v1", "q:9b", 32768, lambda _: None, transport))
+
+
+@pytest.mark.parametrize("seed", [1, 42])
+def test_the_seed_is_sent_with_every_request_and_recorded(seed: int) -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handle(body: dict[str, Any]) -> httpx2.Response:
+        bodies.append(body)
+        return answer(size(body))
+
+    async def talk() -> Any:
+        model = provider(handle, seed=seed)
+        conversation = model.start("s", [])
+        await conversation.send("one")
+        await conversation.send("two")
+        return model.settings
+
+    assert asyncio.run(talk()) == {"model": "m", "context_tokens": 32768, "seed": seed}
+    assert [body["seed"] for body in bodies] == [seed, seed]

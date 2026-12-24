@@ -149,7 +149,7 @@ class _Agent:
             self.readme,
             self.tracked,
             self.session.cwd,
-            may_read_source=readme_step_failed(self.run.steps),
+            readme_failed=readme_step_failed(self.run.steps),
         )
         background = tool == "start_background_process"
         step = Step(

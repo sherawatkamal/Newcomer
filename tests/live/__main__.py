@@ -1,6 +1,6 @@
 """Runs sample repos with the real local model. Only when asked:
 
-uv run python -m tests.live [SAMPLE_REPO ...]
+uv run python -m tests.live SEED [SAMPLE_REPO ...]
 
 Full logs go to ~/.newcomer/reports/.
 """
@@ -32,14 +32,16 @@ def is_right(fixture: FixtureAnswer, report: TestReport) -> bool:
     )
 
 
-async def main(folders: list[str]) -> None:
+async def main(seed: int, folders: list[str]) -> None:
     name = await prepare_ollama(BASE_URL, MODEL, CONTEXT, print)
-    provider = OpenAICompatibleProvider(BASE_URL, name, context_tokens=CONTEXT, reply_timeout_seconds=300)
+    provider = OpenAICompatibleProvider(
+        BASE_URL, name, context_tokens=CONTEXT, reply_timeout_seconds=300, seed=seed
+    )
     try:
         for fixture in FIXTURES:
             if folders and fixture.folder not in folders:
                 continue
-            print(f"\n=== {fixture.folder}", flush=True)
+            print(f"\n=== {fixture.folder}, seed {seed}", flush=True)
             with tempfile.TemporaryDirectory() as parent:
                 report = await test_readme(
                     fixture_repo(Path(parent), fixture.folder),
@@ -58,4 +60,4 @@ async def main(folders: list[str]) -> None:
         await provider.close()
 
 
-asyncio.run(main(sys.argv[1:]))
+asyncio.run(main(int(sys.argv[1]), sys.argv[2:]))

@@ -47,6 +47,7 @@ class FakeProvider:
 
     def __init__(self, *replies: Reply, context_tokens: int = 32768) -> None:
         self.context_tokens = context_tokens
+        self.settings = {"model": "fake", "seed": 7}
         self.replies = list(replies)
         self.received: list[str] = []
         self.system = ""

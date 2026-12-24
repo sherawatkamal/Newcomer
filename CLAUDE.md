@@ -94,7 +94,8 @@ the user's conditions.
   command for it in the same section.
 - `prerequisite`: the README must say the user needs it; a mention isn't enough.
   Project dependencies are never prerequisites.
-- `look`: read-only commands, allowed by name or exact form.
+- `look`: read-only commands, allowed by name or exact form. Plain `npm run`,
+  which lists the scripts, only after a README step has failed.
 - Every part of a command is checked, including pipes, subshells, substitutions
   and redirects. What can't be fully parsed is refused, unless the README has it.
 - Commands that hide a failure, such as `npm install || true`, are refused.
@@ -146,6 +147,9 @@ the user's conditions.
   time limits still apply; time limits are longer for local models. A *paid*
   model with no known price is refused unless the user supplies one.
 - Unit tests use the fake model.
+- `--seed` (default 1) is sent with every request and recorded in the run's log.
+  It doesn't make runs repeatable: Ollama 0.40.25 ignored it for qwen3.5:9b on a
+  Mac, giving different answers for the same seed.
 - Built so far: only Ollama and other servers on this computer.
 - Ollama's OpenAI-compatible API can't set the context window, and its default
   can silently cut off long conversations. So `ollama.py` creates a copy of the

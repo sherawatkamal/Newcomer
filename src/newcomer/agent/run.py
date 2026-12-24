@@ -2,8 +2,9 @@
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from newcomer.agent.log import Step
 from newcomer.agent.newcomer import AgentLimits, AgentRun, follow_readme
@@ -35,6 +36,8 @@ class TestReport:
     seconds: float = 0
     repo: str = ""
     readme: str = ""
+    models: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """Each agent's model, context window and seed."""
 
 
 async def test_readme(
@@ -94,6 +97,7 @@ async def test_readme(
         time.monotonic() - started,
         snapshot.root.name,
         readme.text,
+        {"newcomer": newcomer.settings, "reviewer": reviewer.settings},
     )
 
 

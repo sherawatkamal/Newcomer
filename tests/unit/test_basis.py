@@ -53,7 +53,7 @@ TRACKED = ["app.py", "lib/feed.py", "sample.env", "README.md"]
 def check(
     command: str, quote: str = "", purpose: Purpose = "readme", cwd: str = ".", failed: bool = True
 ) -> Decision:
-    return check_command(command, purpose, quote, README, TRACKED, cwd, may_read_source=failed)
+    return check_command(command, purpose, quote, README, TRACKED, cwd, readme_failed=failed)
 
 
 def test_readme_commands_are_allowed_as_written() -> None:
@@ -231,3 +231,28 @@ def test_source_can_not_be_read_in_unclear_ways(command: str) -> None:
 def test_version_checks_are_allowed_by_exact_form(command: str, kind: str) -> None:
     for purpose in ("look", "prerequisite"):
         assert check(command, "Node 20", purpose, failed=False).kind == kind
+
+
+def test_listing_npm_scripts_is_allowed_only_after_a_failure() -> None:
+    assert check("npm run", purpose="look", failed=False).kind == "refused"
+    assert check("npm run", purpose="look", failed=True).kind == "look"
+    assert check("npm run 2>&1 | head", purpose="look", failed=True).kind == "look"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npm run start",
+        "npm run build",
+        "npm run --silent start",
+        "npm run -- start",
+        "npm run --if-present",
+        "npm run && npm run start",
+        "npm run > app.py",
+        "npm_config_x=1 npm run",
+        "yarn run",
+        "npm",
+    ],
+)
+def test_nothing_more_than_listing_npm_scripts_is_allowed(command: str) -> None:
+    assert check(command, purpose="look", failed=True).kind == "refused"

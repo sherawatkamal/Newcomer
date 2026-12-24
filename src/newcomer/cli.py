@@ -88,7 +88,11 @@ async def _test_readme(args: argparse.Namespace, limits: SandboxLimits, command_
         for model in dict.fromkeys((args.model, args.reviewer_model or args.model)):
             name = await prepare_ollama(args.base_url, model, args.context, log)
             providers[model] = OpenAICompatibleProvider(
-                args.base_url, name, context_tokens=args.context, reply_timeout_seconds=args.reply_timeout
+                args.base_url,
+                name,
+                context_tokens=args.context,
+                reply_timeout_seconds=args.reply_timeout,
+                seed=args.seed,
             )
         report = await test_readme(
             args.path,
@@ -167,6 +171,13 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         type=_positive_int,
         default=32768,
         help="context window (default %(default)s)",
+    )
+    parser.add_argument(
+        "--seed",
+        metavar="N",
+        type=_positive_int,
+        default=1,
+        help="sent to the model server, which may ignore it (default %(default)s)",
     )
     parser.add_argument(
         "--max-steps",

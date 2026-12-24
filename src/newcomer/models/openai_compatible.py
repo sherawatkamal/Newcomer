@@ -22,11 +22,14 @@ class OpenAICompatibleProvider:
         *,
         context_tokens: int,
         reply_timeout_seconds: float,
+        seed: int = 1,
         api_key: str | None = None,
         transport: httpx2.AsyncBaseTransport | None = None,
     ) -> None:
         self.model = model
         self.context_tokens = context_tokens
+        self._seed = seed
+        self.settings = {"model": model, "context_tokens": context_tokens, "seed": seed}
         self._timeout = reply_timeout_seconds
         self._client = httpx2.AsyncClient(
             base_url=base_url.rstrip("/") + "/",
@@ -44,7 +47,9 @@ class OpenAICompatibleProvider:
 
     async def complete(self, body: dict[str, Any]) -> dict[str, Any]:
         try:
-            response = await self._client.post("chat/completions", json={"model": self.model, **body})
+            response = await self._client.post(
+                "chat/completions", json={"model": self.model, "seed": self._seed, **body}
+            )
             response.raise_for_status()
             data: dict[str, Any] = response.json()
         except httpx2.TimeoutException:

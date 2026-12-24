@@ -10,7 +10,7 @@ from newcomer.errors import UserError
 
 # Many models come with settings meant for chatting. A repetition penalty works
 # against quoting a README word for word.
-_SETTINGS = {"temperature": 0.2, "presence_penalty": 0, "seed": 1}
+_SETTINGS = {"temperature": 0.2, "presence_penalty": 0}
 
 
 async def prepare_ollama(

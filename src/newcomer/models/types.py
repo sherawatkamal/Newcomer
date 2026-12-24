@@ -54,4 +54,8 @@ class Provider(Protocol):
     @property
     def context_tokens(self) -> int: ...
 
+    @property
+    def settings(self) -> dict[str, Any]:
+        """What to record about the model in the run's log. Never a key."""
+
     def start(self, system: str, tools: Sequence[ToolSpec]) -> Conversation: ...

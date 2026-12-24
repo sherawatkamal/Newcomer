@@ -117,6 +117,7 @@ def test_a_good_repo_passes(tmp_path: Path) -> None:
     )
     report = test_repo(fixture_repo(tmp_path, "margin-notes"), model, reviewer)
     assert (report.verdict.result, report.replayed) == ("passed", None)
+    assert report.models["newcomer"]["seed"] == report.models["reviewer"]["seed"] == 7
 
 
 def test_a_broken_repo_is_stuck_and_the_failure_is_repeated(tmp_path: Path) -> None:

@@ -47,9 +47,9 @@ def check_command(
     tracked: Collection[str],
     cwd: str = ".",
     *,
-    may_read_source: bool = False,
+    readme_failed: bool = False,
 ) -> Decision:
-    """`cwd` is relative to the project folder. `may_read_source`: a README step has failed."""
+    """`cwd` is relative to the project folder. `readme_failed`: one of its steps didn't work."""
     if match := _exact_match(command, readme):
         return Decision("exact", readme_command=match)
     try:
@@ -67,6 +67,14 @@ def check_command(
     readme_command: ReadmeCommand | None = None
     try:
         for part in parts:
+            if _lists_scripts(part) and not _adjusted_match(part, readme):
+                if not readme_failed:
+                    raise _RefusedError(
+                        'The README doesn\'t say to run "npm run", and no README step has failed.'
+                        " Continue with the README's next step."
+                    )
+                kinds.append("look")
+                continue
             kind, match = _check_part(part, purpose, quote, readme)
             if part.hides_failure and kind in ("exact", "interpreted") and part.program not in ("", "export"):
                 raise _RefusedError(
@@ -81,7 +89,7 @@ def check_command(
                 cwd = posixpath.join(cwd, part.words[1] if len(part.words) > 1 else "/root")
     except _RefusedError as error:
         return Decision("refused", str(error))
-    if files and not may_read_source:
+    if files and not readme_failed:
         names = ", ".join(files[:3]) + (" and others" if len(files) > 3 else "")
         return Decision(
             "refused",
@@ -234,6 +242,11 @@ _PATCH_FLAG = re.compile(
 )
 _REPO = "/work/repo"
 _READERS = {"cat", "head", "tail", "grep", "less", "more", "sort", "uniq", "cut", "diff", "wc"}
+
+
+def _lists_scripts(part: SimpleCommand) -> bool:
+    """Without a script name, "npm run" only lists the names. npm suggests it for a wrong name."""
+    return part.words == ["npm", "run"] and not part.assignments and not set(part.writes) - {"/dev/null"}
 
 
 def _is_look(part: SimpleCommand) -> bool:
