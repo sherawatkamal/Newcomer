@@ -256,3 +256,47 @@ def test_listing_npm_scripts_is_allowed_only_after_a_failure() -> None:
 )
 def test_nothing_more_than_listing_npm_scripts_is_allowed(command: str) -> None:
     assert check(command, purpose="look", failed=True).kind == "refused"
+
+
+NOTES = parse_readme("""\
+# x
+
+Put a `.md` file in the `notes` folder and reload the page.
+
+Create a file in `data/raw`. The notes folder is read at startup. Save it to disk.
+""")
+
+
+@pytest.mark.parametrize(
+    ("command", "quote", "allowed"),
+    [
+        ('echo "# Hi" > notes/new.md', "Put a .md file in the notes folder", True),
+        ('echo "# Hi" > notes/new.md', "Put a `.md` file in the `notes` folder and reload the page.", True),
+        ("cd notes && echo hi > new.md", "Put a .md file in the notes folder", True),
+        ("touch notes/new.md", "Put a .md file in the notes folder", True),
+        ("printf 'a\\n' > data/raw/any.csv", "Create a file in data/raw", True),
+        # Another folder, another type, or a way out of the folder.
+        ("echo hi > other/new.md", "Put a .md file in the notes folder", False),
+        ("echo hi > new.md", "Put a .md file in the notes folder", False),
+        ("echo hi > notes/new.js", "Put a .md file in the notes folder", False),
+        ("echo hi > notes/../src/new.md", "Put a .md file in the notes folder", False),
+        ("echo hi > /etc/notes/new.md", "Put a .md file in the notes folder", False),
+        ("echo hi > notes/sub/new.md", "Put a .md file in the notes folder", False),
+        ("echo hi > notes/*.md", "Put a .md file in the notes folder", False),
+        ("cd /etc && echo hi > notes/new.md", "Put a .md file in the notes folder", False),
+        ("touch src/new.md", "Put a .md file in the notes folder", False),
+        ("touch -t 0101 notes/new.md", "Put a .md file in the notes folder", False),
+        ("echo hi > data/any.csv", "Create a file in data/raw", False),
+        # Words that name the folder, but don't ask for a file there.
+        ("echo hi > notes/new.md", "The notes folder is read at startup", False),
+        ("echo hi > notes/new.md", "Save it to disk", False),
+        ("echo hi > notes/new.md", "Put any file in the notes folder", False),
+        ("echo hi > notes/new.md", "", False),
+    ],
+)
+def test_files_are_created_only_in_a_folder_the_readme_asks_for(
+    command: str, quote: str, allowed: bool
+) -> None:
+    decision = check_command(command, "readme", quote, NOTES, [])
+    assert decision.allowed is allowed, decision.reason
+    assert bool(decision.new_files) is allowed

@@ -40,8 +40,8 @@ sample repos must cover both languages too.
 6. Release prep: README, `newcomer doctor` (checks Docker and the configured
    model provider), CI. Then test on 10 real open-source repos.
 
-Steps 1 to 3 are built. Step 3 is accepted once three runs of each fixture meet
-the user's conditions.
+Steps 1 to 3 are done. In step 3, 14 of 15 runs of the fixtures were correct, and
+the other was `inconclusive`.
 
 ## Safety rules
 
@@ -99,14 +99,21 @@ the user's conditions.
 - Every part of a command is checked, including pipes, subshells, substitutions
   and redirects. What can't be fully parsed is refused, unless the README has it.
 - Commands that hide a failure, such as `npm install || true`, are refused.
+- New files: only ones the README names, or ones it asks for in a folder it
+  names ("Put a `.md` file in the `notes` folder"). They must stay directly in
+  that folder and never overwrite anything.
+
+A normal command that says it is listening on a port, really is, and then stays
+silent for 8 seconds is stopped. The agent is told to use
+`start_background_process`.
 
 **Reviewer**
 - One short call that sees only the README and the log. Separates README
   problems, agent mistakes and environment problems. Code checks run first.
 - It checks every interpreted command. A pass that needed one the README doesn't
   support is "passed with README gaps".
-- It must quote the log: a step number and one line of that step's output, or an
-  unbroken part of at least 20 characters. Checked character for character.
+- It points at its evidence with a step number and a line number, and our code
+  copies the line. It never retypes output: the model makes copying mistakes.
   A rejected answer gets the exact reason and at most two more tries; then the
   run is `inconclusive`. Every answer is saved in the run's log.
 

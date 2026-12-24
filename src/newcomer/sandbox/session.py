@@ -1,12 +1,14 @@
 """A shell in the sandbox that remembers its folder and variables between commands."""
 
 import asyncio
+import posixpath
 import re
 import shlex
 import time
 from dataclasses import dataclass
 
-from newcomer.sandbox.types import Sandbox
+from newcomer.sandbox.types import Sandbox, StreamName
+from newcomer.terminal import clean
 
 REPO_DIR = "/work/repo"
 OUTPUT_DIR = "/tmp/output"
@@ -40,6 +42,8 @@ class ShellResult:
     output: str
     """stdout and stderr together, in the order they were printed."""
     seconds: float
+    is_server: bool = False
+    """It was stopped early, because it was listening on a port and had nothing more to say."""
 
 
 @dataclass
@@ -75,24 +79,63 @@ class ShellSession:
             raise RuntimeError(f"Could not prepare the project in the container: {result.output}")
 
     async def run(self, command: str, *, timeout_seconds: float) -> ShellResult:
-        script = f'exec 2>&1\n{_RUN}{_SAVE}eval "$1"'
+        script = f'exec 2>&1\necho $PPID > {_STATE}.pid\n{_RUN}{_SAVE}eval "$1"'
         limit = f"{timeout_seconds:g}"
         started = time.monotonic()
         # "timeout" stops the command inside the container; the outer limit is a backstop.
         inner = shlex.join(["bash", "-c", script, "bash", command])
-        result = await self.sandbox.exec(
-            f"timeout --kill-after=5 {limit} {inner} < /dev/null",
-            timeout_seconds=timeout_seconds + 20,
-        )
+        watcher = _ServerWatcher(self)
+        watching = asyncio.create_task(watcher.watch())
+        try:
+            result = await self.sandbox.exec(
+                f"timeout --kill-after=5 {limit} {inner} < /dev/null",
+                timeout_seconds=timeout_seconds + 20,
+                on_output=watcher.on_output,
+            )
+        finally:
+            watching.cancel()
+            await asyncio.wait({watching})
         seconds = time.monotonic() - started
         if result.stopped_by == "disk-limit":
             raise RuntimeError("The container used too much disk space.")
         cwd = await self._read(f"cat {_STATE}/cwd 2>/dev/null")
         self.cwd = _relative(cwd.strip())
+        output = result.stdout + result.stderr
+        if watcher.stopped:
+            return ShellResult(None, output, seconds, is_server=True)
         timed_out = result.stopped_by == "timeout" or (
             result.exit_code in (124, 137) and seconds >= timeout_seconds
         )
-        return ShellResult(None if timed_out else result.exit_code, result.stdout + result.stderr, seconds)
+        return ShellResult(None if timed_out else result.exit_code, output, seconds)
+
+    async def why_not_create(self, paths: list[str]) -> str:
+        """Why these files must not be created, or "". Looks at the real folder, links included."""
+        for path in paths:
+            folder = shlex.quote(posixpath.dirname(path))
+            name = shlex.quote(path)
+            state = await self._read(
+                f"if [ -e {name} ] || [ -L {name} ]; then echo exists;"
+                f" elif [ ! -d {folder} ]; then echo missing;"
+                f' elif [ "$(realpath {folder})" != {folder} ]; then echo outside; else echo ok; fi'
+            )
+            if state != "ok":
+                return {
+                    "exists": f"{path} already exists. Choose a new file name.",
+                    "missing": f"The folder of {path} doesn't exist.",
+                }.get(state, f"The folder of {path} is a link to another place.")
+        return ""
+
+    async def listens_on(self, port: int) -> bool:
+        """Whether something in the container accepts connections on a port."""
+        # State 0A is "listening"; the port is in hexadecimal.
+        found = await self._read(
+            f"cat /proc/net/tcp /proc/net/tcp6 | grep -cE ':{port:04X} [0-9A-F]+:0000 0A'"
+        )
+        return found.isdigit() and int(found) > 0
+
+    async def stop_command(self) -> None:
+        """Stops the command that run() is waiting for, and everything it started."""
+        await self._read(f"kill $(cat {_STATE}.pid)")
 
     async def start(self, command: str, step: int, *, watch_seconds: float = 6) -> BackgroundProcess:
         """Starts a process that keeps running, and waits a moment to see if it survives."""
@@ -154,6 +197,43 @@ class ShellSession:
     @staticmethod
     def _exit_file(process: BackgroundProcess) -> str:
         return f"{OUTPUT_DIR}/step-{process.step}.txt.exit"
+
+
+_LISTENING = re.compile(
+    r"\b(listening|running|serving|started|available|ready|local|open|server)\b[^\n]{0,80}?"
+    r"(?:(?:localhost|\d+\.\d+\.\d+\.\d+|\[[0-9a-f:]+\]|\*):|\bport:?\s+|\s:)(\d{2,5})\b",
+    re.IGNORECASE,
+)
+QUIET_SECONDS = 8
+
+
+class _ServerWatcher:
+    """Notices a command that says it is listening on a port, really is, and then falls silent.
+
+    Tests can also start a server for a moment, but they end or keep printing.
+    """
+
+    def __init__(self, session: ShellSession) -> None:
+        self.stopped = False
+        self._session = session
+        self._text = ""
+        self._last_output = time.monotonic()
+
+    async def on_output(self, text: str, stream: StreamName) -> None:
+        self._text = (self._text + text)[-20000:]
+        self._last_output = time.monotonic()
+
+    async def watch(self) -> None:
+        while True:
+            await asyncio.sleep(1)
+            ports = {int(match[2]) for match in _LISTENING.finditer(clean(self._text))}
+            if not ports or time.monotonic() - self._last_output < QUIET_SECONDS:
+                continue
+            for port in ports:
+                if port < 65536 and await self._session.listens_on(port):
+                    self.stopped = True
+                    await self._session.stop_command()
+                    return
 
 
 def is_local_url(url: str) -> bool:

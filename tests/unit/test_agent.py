@@ -95,7 +95,7 @@ GOOD_WEB: Sequence[Turn] = (
 def test_a_web_app_passes() -> None:
     agent_run, provider = follow("web", SERVER, *GOOD_WEB)
     assert [step.outcome for step in agent_run.steps] == ["exit 0", "running", "status 200"]
-    verdict, _ = judge("web", agent_run, review("Open http://localhost:4000", 3, "<h1>Shouts</h1>"))
+    verdict, _ = judge("web", agent_run, review("Open http://localhost:4000", 3))
     assert verdict.result == "passed"
     assert "npm start" in provider.received[0]
     assert "npm start" not in provider.system
@@ -153,13 +153,13 @@ def test_the_page_is_requested_again() -> None:
 def test_output_that_differs_from_the_readme_is_a_gap() -> None:
     session = FakeSession({"adder 1 2": (0, "sum: 12")})
     agent_run, _ = follow("cli", session, run("adder 1 2"), finish("passed", [1]))
-    verdict, _ = judge("cli", agent_run, review("Run the tool", 1, "sum: 12"))
+    verdict, _ = judge("cli", agent_run, review("Run the tool", 1))
     assert verdict.result == "passed with README gaps"
     assert "different output" in verdict.readme_problems[0]
 
     session = FakeSession({"adder 1 2": (0, "sum:  3\n")})
     agent_run, _ = follow("cli", session, run("adder 1 2"), finish("passed", [1]))
-    assert judge("cli", agent_run, review("Run the tool", 1, "sum:  3"))[0].result == "passed"
+    assert judge("cli", agent_run, review("Run the tool", 1))[0].result == "passed"
 
 
 def test_the_command_with_known_output_has_to_be_run() -> None:
@@ -188,12 +188,12 @@ def test_a_pass_that_needed_an_unsupported_step_is_a_gap() -> None:
     agent_run, _ = follow("cli", session, *steps)
     assert agent_run.steps[0].decision.kind == "interpreted"
 
-    fine, provider = judge("cli", agent_run, review("Run the tool", 2, "sum: 3"))
+    fine, provider = judge("cli", agent_run, review("Run the tool", 2))
     assert fine.result == "passed"
     assert "Step 1 [interpreted] pip install ." in provider.received[0]
     assert "README words given: Install the dependencies" in provider.received[0]
 
-    gaps, _ = judge("cli", agent_run, review("Run the tool", 2, "sum: 3", unsupported_steps=[1]))
+    gaps, _ = judge("cli", agent_run, review("Run the tool", 2, unsupported_steps=[1]))
     assert gaps.result == "passed with README gaps"
     assert "pip install ." in gaps.readme_problems[0]
 
@@ -206,7 +206,7 @@ def test_reading_source_early_is_refused_and_is_not_a_gap() -> None:
     assert session.ran == ["adder 1 2"]
     assert "Continue with the README" in provider.received[1]
     assert "finish" not in provider.received[1]
-    verdict, reviewer = judge("cli", agent_run, review("Run the tool", 2, "sum: 3"))
+    verdict, reviewer = judge("cli", agent_run, review("Run the tool", 2))
     assert (verdict.result, verdict.readme_problems) == ("passed", [])
     assert "not a problem with the README" in reviewer.received[0]
 
@@ -241,7 +241,7 @@ def test_reading_source_after_a_failure_is_a_gap() -> None:
         run("adder 1 2"),
         finish("passed", [3]),
     )
-    verdict, _ = judge("cli", agent_run, review("Run the tool", 3, "sum: 3"))
+    verdict, _ = judge("cli", agent_run, review("Run the tool", 3))
     assert verdict.result == "passed with README gaps"
     assert "After a README step failed, the agent had to read" in verdict.readme_problems[0]
 
@@ -264,7 +264,7 @@ def test_an_unmentioned_runtime_is_a_gap() -> None:
     provider = FakeProvider(run("node x.js"), finish("passed", [1]))
     session = FakeSession({"node x.js": (0, "works")})
     agent_run = asyncio.run(follow_readme(readme, session, provider, [], AgentLimits(), lambda _: None))
-    reviewer = FakeProvider(review("node x.js", 1, "works"))
+    reviewer = FakeProvider(review("node x.js", 1))
     found = asyncio.run(review_run(readme, agent_run, [], reviewer))
     verdict = decide(agent_run, readme, None, found, "")
     assert verdict.result == "passed with README gaps"
@@ -281,9 +281,7 @@ def test_stuck_names_the_failing_command() -> None:
         "web", NO_SCRIPT, run("npm install"), start("npm start"), finish("stuck", step="Open it")
     )
     assert (failed := failing_step(agent_run)) and failed.input == "npm start"
-    blame = review(
-        "npm start", 2, "Missing script: start", cause="readme", project_worked=False, problem="Wrong."
-    )
+    blame = review("npm start", 2, cause="readme", project_worked=False, problem="Wrong.")
     verdict, provider = judge("web", agent_run, blame, replayed=True)
     assert (verdict.result, verdict.stuck_at) == ("stuck", "npm start")
     assert "failed again" in provider.received[0]
@@ -291,13 +289,13 @@ def test_stuck_names_the_failing_command() -> None:
 
 def test_the_readme_is_not_blamed_for_other_problems() -> None:
     agent_run, _ = follow("web", NO_SCRIPT, run("npm install"), start("npm start"), finish("stuck"))
-    blame = review("npm start", 2, "Missing script: start", cause="readme", project_worked=False)
+    blame = review("npm start", 2, cause="readme", project_worked=False)
     assert judge("web", agent_run, blame, replayed=False)[0].result == "inconclusive"
-    network = review("npm start", 2, "Missing script: start", cause="environment", project_worked=False)
+    network = review("npm start", 2, cause="environment", project_worked=False)
     assert judge("web", agent_run, network, replayed=True)[0].result == "inconclusive"
 
     skipped_install, _ = follow("web", NO_SCRIPT, start("npm start"), finish("stuck"))
-    blame = review("npm start", 1, "Missing script: start", cause="readme", project_worked=False)
+    blame = review("npm start", 1, cause="readme", project_worked=False)
     verdict, _ = judge("web", skipped_install, blame, replayed=True)
     assert verdict.result == "inconclusive"
     assert "npm install" in verdict.agent_mistakes[0]
@@ -313,14 +311,14 @@ def test_a_readme_that_never_says_how_to_start_is_stuck() -> None:
     provider = FakeProvider(run("npm install"), finish("stuck", cause="No start command."))
     session = FakeSession({"npm install": (0, "added 3 packages")})
     agent_run = asyncio.run(follow_readme(readme, session, provider, [], AgentLimits(), lambda _: None))
-    blame = review("Then use the app", 1, "added 3 packages", cause="readme", project_worked=False)
+    blame = review("Then use the app", 1, cause="readme", project_worked=False)
     found = asyncio.run(review_run(readme, agent_run, [], FakeProvider(blame)))
     assert decide(agent_run, readme, None, found, "").result == "stuck"
 
 
 def test_blocked_needs_the_readme_to_name_something_unavailable() -> None:
     agent_run, _ = follow("web", NO_SCRIPT, run("npm install"), start("npm start"), finish("blocked"))
-    found = review("npm start", 2, "Missing script: start", cause="unavailable", project_worked=False)
+    found = review("npm start", 2, cause="unavailable", project_worked=False)
     assert judge("web", agent_run, found)[0].result == "inconclusive"
 
 
@@ -382,96 +380,108 @@ def test_a_readme_that_is_too_long_is_not_cut() -> None:
 
 # --- The Reviewer ---
 
-BAD_QUOTES = [
-    (review("Open the pod bay doors", 3, "<h1>Shouts</h1>"), "not in the README"),
-    (review("Start", 3, "everything works"), "no line in the output of step 3 says that"),
-    (review("Start", 2, "<h1>Shouts</h1>"), "not in the output of step 2. It is in step 3"),
-    (review("Start", 3, "<h1>Shouts</h1"), "only a small part of a line"),
-    (review("Start", 3, "<h1>Shout</h1>"), "you wrote '</h1>', but the log has 's</h1>'"),
-    (review("Start", 3, "<h1>shouts</h1>"), "you wrote 'shouts</h1>'"),
-    (review("Start", 3, "<h1>Shouts</h1>\nlistening"), "more than one line"),
-    (review("Start", 9, "listening"), "there is no step 9. The log has steps 1 to 3"),
-    (review("Start", 3, " "), "empty"),
-    (review("Start", 3, "x", log_step="3"), "must be of type integer"),
+BAD_REVIEWS = [
+    (review("Open the pod bay doors", 3), "not in the README"),
+    (review("Start", 9), "there is no step 9. The log has steps 1 to 4"),
+    (review("Start", 0), "there is no step 0"),
+    (review("Start", 3, 2), "step 3 has no line 2. It has lines 1 to 1"),
+    (review("Start", 3, 0), "step 3 has no line 0"),
+    (review("Start", 3, -1), "step 3 has no line -1"),
+    (review("Start", 1, 2), "line 2 of step 1 is empty"),
+    (review("Start", 4, 1), "step 4 has no output"),
+    (review("Start", 3, log_line="1"), "must be of type integer"),
     (Turn("It worked."), "submit_review was not called"),
 ]
 
 
-PAGE = '<html><title>Shouts</title><ul><li><a href="/1">Hello there</a></li></ul>' + "<p>more</p>" * 500
-
-
-@pytest.mark.parametrize(
-    ("quote", "reason"),
-    [
-        ('<a href="/1">Hello there</a></li></ul>', ""),
-        ("<title>Shouts</title", ""),  # 20 characters
-        ("<title>Shouts</titl", "at least 20 characters"),
-        ('<a href="/1">Hello there</a></ul>', "you wrote 'ul>', but the log has 'li></ul>"),
-        ('<a href="/1">hello there</a></li></ul>', "Copy it exactly"),
-        ('<a href="/1"> Hello there</a></li></ul>', "Copy it exactly"),
-        ("<title>Shouts</title>...Hello there", "Copy it exactly"),
-    ],
-)
-def test_part_of_a_long_line_can_be_quoted(quote: str, reason: str) -> None:
-    session = FakeSession({"npm start": (None, "")}, {URL: (200, PAGE)})
-    agent_run, _ = follow("web", session, *GOOD_WEB)
-    judge("web", agent_run, *[review("Start", 3, quote)] * 3)
-    rejected = agent_run.reviewer_answers[0].rejected_because
-    assert reason in rejected if reason else rejected == ""
-
-
-@pytest.mark.parametrize(("bad", "reason"), BAD_QUOTES, ids=[reason for _, reason in BAD_QUOTES])
-def test_a_wrong_quote_is_rejected_with_the_reason(bad: Turn, reason: str) -> None:
-    agent_run, _ = follow("web", SERVER, *GOOD_WEB)
-    good = review("Install the dependencies", 2, "  listening ")
-    verdict, provider = judge("web", agent_run, bad, good)
+@pytest.mark.parametrize(("bad", "reason"), BAD_REVIEWS, ids=[reason for _, reason in BAD_REVIEWS])
+def test_a_line_that_does_not_exist_is_rejected_with_the_reason(bad: Turn, reason: str) -> None:
+    session = FakeSession(
+        {"npm install": (0, "added 1\n\nfound 0"), "npm start": (None, "listening"), "ls x": (2, "")},
+        {URL: (200, "<h1>Shouts</h1>")},
+    )
+    agent_run, _ = follow("web", session, *GOOD_WEB[:3], run("ls x", purpose="look"), GOOD_WEB[3])
+    verdict, provider = judge("web", agent_run, bad, review("Install the dependencies", 1, 3))
     assert reason in json.loads(provider.received[1])[0] if bad.tool_calls else provider.received[1]
     assert verdict.result == "passed"
-
     first, second = agent_run.reviewer_answers
     assert reason in first.rejected_because
-    assert (second.answer or {})["log_quote"] == "  listening "
     assert second.rejected_because == ""
 
 
 def test_the_reviewer_gets_two_more_tries() -> None:
     agent_run, _ = follow("web", SERVER, *GOOD_WEB)
-    bad = review("Start", 3, "everything works")
-    verdict, provider = judge("web", agent_run, *[bad] * 4)
+    verdict, provider = judge("web", agent_run, *[review("Start", 3, 5)] * 4)
     assert verdict.result == "inconclusive"
     assert len(provider.received) == len(agent_run.reviewer_answers) == 3
     assert all(answer.answer and answer.rejected_because for answer in agent_run.reviewer_answers)
 
 
-def test_every_line_the_reviewer_sees_can_be_quoted() -> None:
-    lines = [f"\x1b[31mline {number} of a long page\x1b[0m" for number in range(200)]
+def test_our_code_copies_the_line_whole() -> None:
+    page = "<html>" + "<li>more</li>" * 500
+    session = FakeSession({"npm start": (None, "")}, {URL: (200, f"\n  first \n{page}\nlast")})
+    agent_run, _ = follow("web", session, *GOOD_WEB)
+    provider = FakeProvider(review("Start", 3, 2))
+    found = asyncio.run(review_run(WEB, agent_run, [], provider))
+    assert found.log_quote == page
+    shown = provider.received[0]
+    assert "\n1| first\n2| <html><li>" in shown
+    assert " [...]\n3| last" in shown
+    assert page not in shown
+
+
+def test_the_reviewer_can_only_point_at_lines_it_was_shown() -> None:
+    lines = [f"\x1b[31mline {number} of a long page\x1b[0m" for number in range(1, 201)]
     session = FakeSession({"npm start": (None, "")}, {URL: (200, "\n".join(lines))})
     agent_run, _ = follow("web", session, *GOOD_WEB)
-    _, provider = judge("web", agent_run, review("Start", 3, "line 199 of a long page"))
-    shown = provider.received[0].split("<log>")[1]
-    quoted = [line for line in shown.splitlines() if line.startswith("line")]
-    assert 20 < len(quoted) < 200
-    assert set(quoted) <= {f"line {number} of a long page" for number in range(200)}
-    assert agent_run.reviewer_answers[0].rejected_because == ""
+    judge("web", agent_run, review("Start", 3, 100), review("Start", 3, 200))
+    assert "was left out" in agent_run.reviewer_answers[0].rejected_because
+    provider = FakeProvider(review("Start", 3, 200))
+    found = asyncio.run(review_run(WEB, agent_run, [], provider))
+    assert found.log_quote == "line 200 of a long page"
+    assert "[lines left out]" in provider.received[0]
+    assert "\n200| line 200 of a long page" in provider.received[0]
 
 
 def test_the_log_is_saved_with_every_reviewer_answer(tmp_path: Path) -> None:
     agent_run, _ = follow("web", SERVER, *GOOD_WEB)
-    bad = review("Start", 3, "everything works")
-    verdict, _ = judge("web", agent_run, bad, review("Start", 2, "listening"))
+    verdict, _ = judge("web", agent_run, review("Start", 3, 5), review("Start", 2))
     report = TestReport(verdict, agent_run, None, "", None, 1, "my repo", WEB.text)
     path = save_log(report, tmp_path / "reports")
     saved = json.loads(path.read_text())
     assert path.name.startswith("my-repo-")
     assert path.stat().st_mode & 0o777 == 0o600
-    assert [a["answer"]["log_quote"] for a in saved["run"]["reviewer_answers"]] == [
-        "everything works",
-        "listening",
-    ]
+    assert [a["answer"]["log_line"] for a in saved["run"]["reviewer_answers"]] == [5, 1]
     assert saved["run"]["steps"][2]["output"] == "<h1>Shouts</h1>"
+
+
+def test_a_file_that_exists_is_not_overwritten() -> None:
+    readme = parse_readme("# x\n\nPut a `.md` file in the `notes` folder.\n")
+    session = FakeSession({})
+    session.existing = {"/work/repo/notes/old.md"}
+    quote = "Put a .md file in the notes folder"
+    provider = FakeProvider(
+        run("echo hi > notes/old.md", quote), run("echo hi > notes/new.md", quote), *[Turn("")] * 3
+    )
+    agent_run = asyncio.run(follow_readme(readme, session, provider, [], AgentLimits(), lambda _: None))
+    assert [step.outcome for step in agent_run.steps] == ["not run", "exit 0"]
+    assert session.ran == ["echo hi > notes/new.md"]
+
+
+def test_a_server_run_as_a_normal_command_is_not_a_failure() -> None:
+    class Server(FakeSession):
+        async def run(self, command: str, *, timeout_seconds: float) -> ShellResult:
+            return ShellResult(
+                None, "Listening on http://localhost:4000", 9, is_server=command == "npm start"
+            )
+
+    agent_run, provider = follow("web", Server({}), run("npm start"), *[Turn("")] * 3)
+    assert agent_run.steps[0].outcome == "stopped: it is a server"
+    assert failing_step(agent_run) is None
+    assert "Use start_background_process instead" in provider.received[1]
 
 
 def test_a_pass_is_not_accepted_if_the_reviewer_disagrees() -> None:
     agent_run, _ = follow("web", SERVER, *GOOD_WEB)
-    doubt = review("Start", 3, "<h1>Shouts</h1>", project_worked=False)
+    doubt = review("Start", 3, project_worked=False)
     assert judge("web", agent_run, doubt)[0].result == "inconclusive"

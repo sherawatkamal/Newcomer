@@ -29,13 +29,13 @@ def finish(result: str, proof: Sequence[int] = (), step: str = "", cause: str = 
     )
 
 
-def review(quote: str, step: int, log: str, **changes: Any) -> Turn:
+def review(quote: str, step: int, line: int = 1, **changes: Any) -> Turn:
     arguments = {
         "project_worked": True,
         "cause": "none",
         "readme_quote": quote,
         "log_step": step,
-        "log_quote": log,
+        "log_line": line,
         "unsupported_steps": [],
         "problem": "None.",
     }
@@ -75,12 +75,16 @@ class FakeSession(ShellSession):
         self.results = results
         self.pages = pages or {}
         self.ran: list[str] = []
+        self.existing: set[str] = set()
         self.sandbox = _NoSandbox()
 
     async def run(self, command: str, *, timeout_seconds: float) -> ShellResult:
         self.ran.append(command)
         code, output = self.results.get(command, (0, "ok"))
         return ShellResult(code, output, 0.1)
+
+    async def why_not_create(self, paths: list[str]) -> str:
+        return "It already exists." if any(path in self.existing for path in paths) else ""
 
     async def start(self, command: str, step: int, *, watch_seconds: float = 6) -> BackgroundProcess:
         self.ran.append(command)

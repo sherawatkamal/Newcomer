@@ -89,6 +89,42 @@ def test_background_servers_and_urls(tmp_path: Path) -> None:
     in_shell(root, act)
 
 
+def test_servers_run_as_normal_commands_are_stopped_early(tmp_path: Path) -> None:
+    server = "import http.server as h; print('Listening on http://localhost:4000', flush=True)"
+    server += "; h.HTTPServer(('', 4000), h.BaseHTTPRequestHandler).serve_forever()\n"
+    root = make_repo(tmp_path, {"server.py": server, "talk.py": "print('Listening on port 4001')"})
+
+    async def act(session: ShellSession) -> None:
+        stopped = await session.run("export A=1; python3 server.py", timeout_seconds=120)
+        assert (stopped.is_server, stopped.exit_code) == (True, None)
+        assert stopped.seconds < 30
+        assert "Listening on http://localhost:4000" in stopped.output
+        assert not await session.listens_on(4000)
+        assert (await session.run("echo ok", timeout_seconds=20)).output == "ok\n"
+
+        # Neither of these is a server: one ends, the other only says so.
+        assert (await session.run("python3 talk.py", timeout_seconds=20)).exit_code == 0
+        only_words = await session.run("python3 -u talk.py; sleep 60", timeout_seconds=14)
+        assert (only_words.is_server, only_words.exit_code) == (False, None)
+
+    in_shell(root, act)
+
+
+def test_new_files_stay_in_their_folder_and_overwrite_nothing(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, {"notes/old.md": "old"})
+
+    async def act(session: ShellSession) -> None:
+        await session.run("ln -s /etc linked; ln -s /tmp/nowhere notes/dangling.md", timeout_seconds=20)
+        repo = "/work/repo"
+        assert await session.why_not_create([f"{repo}/notes/new.md"]) == ""
+        assert "already exists" in await session.why_not_create([f"{repo}/notes/old.md"])
+        assert "already exists" in await session.why_not_create([f"{repo}/notes/dangling.md"])
+        assert "link to another place" in await session.why_not_create([f"{repo}/linked/new.md"])
+        assert "doesn't exist" in await session.why_not_create([f"{repo}/missing/new.md"])
+
+    in_shell(root, act)
+
+
 def test_repo(root: Path, model: FakeProvider, reviewer: FakeProvider) -> TestReport:
     lines: list[str] = []
     report = asyncio.run(
@@ -112,9 +148,7 @@ def test_a_good_repo_passes(tmp_path: Path) -> None:
         call("check_url", url="http://localhost:3000"),
         finish("passed", [3]),
     )
-    reviewer = FakeProvider(
-        review("Open http://localhost:3000 to see the list of notes", 2, "Listening on http://localhost:3000")
-    )
+    reviewer = FakeProvider(review("Open http://localhost:3000 to see the list of notes", 2))
     report = test_repo(fixture_repo(tmp_path, "margin-notes"), model, reviewer)
     assert (report.verdict.result, report.replayed) == ("passed", None)
     assert report.models["newcomer"]["seed"] == report.models["reviewer"]["seed"] == 7
@@ -126,7 +160,6 @@ def test_a_broken_repo_is_stuck_and_the_failure_is_repeated(tmp_path: Path) -> N
         review(
             "Start the service",
             2,
-            'npm error Missing script: "serve"',
             cause="readme",
             project_worked=False,
             problem="Wrong.",

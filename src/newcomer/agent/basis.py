@@ -25,6 +25,8 @@ class Decision:
     source_files: list[str] = field(default_factory=list)
     """Project files it opens, or tried to open, that the README never mentions."""
     readme_command: ReadmeCommand | None = None
+    new_files: list[str] = field(default_factory=list)
+    """Files it creates in a folder the README names. Refuse to run it if one already exists."""
 
     @property
     def allowed(self) -> bool:
@@ -65,6 +67,7 @@ def check_command(
     kinds: list[Kind] = []
     files: list[str] = []
     readme_command: ReadmeCommand | None = None
+    new_files: list[str] = []
     try:
         for part in parts:
             if _lists_scripts(part) and not _adjusted_match(part, readme):
@@ -75,7 +78,9 @@ def check_command(
                     )
                 kinds.append("look")
                 continue
-            kind, match = _check_part(part, purpose, quote, readme)
+            kind, match = _check_part(part, purpose, quote, readme, cwd)
+            if match is None:
+                new_files += [path for path in _created(part, cwd) if not _mentions(quote, path)]
             if part.hides_failure and kind in ("exact", "interpreted") and part.program not in ("", "export"):
                 raise _RefusedError(
                     f'The rest of the command would hide whether "{" ".join(part.words)}" worked.'
@@ -100,19 +105,24 @@ def check_command(
 
     order: list[Kind] = ["interpreted", "prerequisite", "exact", "look"]
     kind = next(kind for kind in order if kind in kinds)
-    return Decision(kind, source_files=files, readme_command=readme_command)
+    return Decision(kind, source_files=files, readme_command=readme_command, new_files=new_files)
 
 
 def _check_part(
-    part: SimpleCommand, purpose: Purpose, quote: str, readme: Readme
+    part: SimpleCommand, purpose: Purpose, quote: str, readme: Readme, cwd: str
 ) -> tuple[Kind, ReadmeCommand | None]:
     if match := _adjusted_match(part, readme):
         return "exact", match
 
     _check_settings(part, quote, readme)
-    for target in part.writes:
-        if target != "/dev/null" and (readme.find(quote) is None or not _mentions(quote, target)):
-            raise _RefusedError(f"Quote the README words that say to write to {target}.")
+    for path in _created(part, cwd):
+        if readme.find(quote) is None or not (_mentions(quote, path) or _asks_for_file(quote, path)):
+            raise _RefusedError(
+                f"Quote the README words that ask for a file named {posixpath.basename(path)},"
+                " or for a file of that type in that folder."
+            )
+    if part.program == "touch":
+        return "interpreted", None
     if part.program in ("", "export"):
         return "interpreted", None
     if part.program == "cd":
@@ -135,6 +145,43 @@ def _check_part(
         return "prerequisite", None
     _check_interpretation(part, quote, position, readme)
     return "interpreted", None
+
+
+# --- Creating files ---
+
+_ASKS_FOR_FILE = re.compile(r"\b(put|place|add|create|save|write|drop|make|store)\b", re.IGNORECASE)
+
+
+def _created(part: SimpleCommand, cwd: str) -> list[str]:
+    """Full paths of the files this command writes to."""
+    names = [name for name in part.writes if name != "/dev/null"]
+    if part.program == "touch":
+        if any(word.startswith("-") or re.search(r"[$`{*?\[~]", word) for word in part.words[1:]):
+            raise _RefusedError("Use touch with plain file names only.")
+        names += part.words[1:]
+    if any(re.search(r"[{*?\[~]", name) for name in names):
+        raise _RefusedError("Write out the names of the files to create.")
+    return [posixpath.normpath(posixpath.join(_REPO, cwd, name)) for name in names]
+
+
+def _asks_for_file(quote: str, path: str) -> bool:
+    """True for "Put a .md file in the notes folder" and /work/repo/notes/any.md."""
+    folder = posixpath.dirname(path).removeprefix(f"{_REPO}/")
+    if not path.startswith(f"{_REPO}/{folder}/"):
+        return False  # outside the project, or not in a folder
+    text = re.sub(r"[`*\"']", "", quote)
+    kinds = re.findall(r"(?<![\w/])\.(\w+)\b", text)
+    return (
+        _ASKS_FOR_FILE.search(text) is not None
+        and (bool(kinds) or re.search(r"\bfiles?\b", text, re.IGNORECASE) is not None)
+        and (not kinds or posixpath.splitext(path)[1].removeprefix(".") in kinds)
+        and re.search(
+            rf"\b(in|into|inside|to|under)\s+(the\s+|your\s+|a\s+)?((folder|directory)\s+)?(\./)?"
+            rf"{re.escape(folder)}(?![\w/-]*\w)",
+            text,
+        )
+        is not None
+    )
 
 
 # --- Commands written in the README ---

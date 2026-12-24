@@ -19,6 +19,8 @@ class Step:
     decision: Decision = field(default_factory=lambda: Decision("look"))
     exit_code: int | None = None
     timed_out: bool = False
+    is_server: bool = False
+    """It was stopped early, because it kept listening on a port."""
     running: bool = False
     """For a background process: it was still running when we last looked."""
     status: int | None = None
@@ -42,6 +44,8 @@ class Step:
             return f"status {self.status}" if self.status else "no answer"
         if self.running:
             return "running"
+        if self.is_server:
+            return "stopped: it is a server"
         return "timed out" if self.timed_out else f"exit {self.exit_code}"
 
     @property

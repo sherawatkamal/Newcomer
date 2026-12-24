@@ -151,6 +151,8 @@ class _Agent:
             self.session.cwd,
             readme_failed=readme_step_failed(self.run.steps),
         )
+        if problem := await self.session.why_not_create(decision.new_files):
+            decision = Decision("refused", problem)
         background = tool == "start_background_process"
         step = Step(
             number,
@@ -180,8 +182,14 @@ class _Agent:
                 result.output,
                 result.exit_code is None,
             )
+            step.is_server = result.is_server
             heading = f"Step {number}. Exit code {step.exit_code}. Output:"
-            if step.timed_out:
+            if step.is_server:
+                heading = (
+                    f"Step {number}. Stopped, because this is a server and would never end."
+                    " Use start_background_process instead. Output:"
+                )
+            elif step.timed_out:
                 heading = (
                     f"Step {number}. Stopped after {self.limits.command_seconds:g} seconds."
                     " If this keeps running, such as a server, use start_background_process. Output:"

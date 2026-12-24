@@ -65,9 +65,9 @@ Judge only from the README and the log:
     is needed.
   - "none": the project worked.
 - readme_quote: exact words from the README about the step that matters most.
-- log_step and log_quote: the number of one step, and a short piece of that step's
-  output that supports your decision. Copy one whole line exactly, or, if the line
-  is long, an unbroken part of it of at least 20 characters. Never copy a whole page.
+- log_step and log_line: the number of one step, and the number of the one line in
+  that step's output that best supports your decision. Every line of output starts
+  with its number.
 - unsupported_steps: numbers of the steps marked "interpreted" that the quoted
   README words do not really ask for. Check each one. Usually this is empty.
 - problem: one or two plain sentences. If the README is the cause, say what it
@@ -153,10 +153,8 @@ REVIEW_TOOL = ToolSpec(
                 "enum": ["readme", "newcomer", "environment", "unavailable", "none"],
             },
             "readme_quote": {"type": "string"},
-            "log_step": {"type": "integer", "description": "The step that log_quote is from."},
-            "log_quote": _text(
-                "One line of that step's output, or 20 or more characters in a row from it, copied exactly."
-            ),
+            "log_step": {"type": "integer", "description": "The step that log_line is in."},
+            "log_line": {"type": "integer", "description": "The number in front of the line of output."},
             "unsupported_steps": {"type": "array", "items": {"type": "integer"}},
             "problem": {"type": "string"},
         }

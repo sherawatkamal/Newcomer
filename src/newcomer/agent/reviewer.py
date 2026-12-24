@@ -1,7 +1,6 @@
 """The Reviewer: one model call that sees only the README and the log."""
 
-from dataclasses import dataclass
-from difflib import SequenceMatcher
+from dataclasses import dataclass, replace
 
 from newcomer.agent.log import ReviewerAnswer, Step
 from newcomer.agent.newcomer import AgentRun, invalid_arguments
@@ -11,9 +10,7 @@ from newcomer.models.types import ModelError, Provider, ToolReply
 from newcomer.terminal import clean
 
 MAX_ATTEMPTS = 3
-MIN_PART = 20
-"""Shorter parts of a line, such as "ok", could be found almost anywhere."""
-OUTPUT_START, OUTPUT_END = 400, 1200
+OUTPUT_START, OUTPUT_END, LINE_LENGTH = 400, 1200, 400
 
 
 @dataclass(frozen=True)
@@ -22,9 +19,11 @@ class Review:
     cause: str
     readme_quote: str
     log_step: int
-    log_quote: str
+    log_line: int
     unsupported_steps: list[int]
     problem: str
+    log_quote: str = ""
+    """The whole line, copied from the log by our own code."""
 
 
 async def review_run(readme: Readme, run: AgentRun, findings: list[str], provider: Provider) -> Review:
@@ -45,10 +44,12 @@ async def review_run(readme: Readme, run: AgentRun, findings: list[str], provide
         invalid = invalid_arguments(call.arguments, REVIEW_TOOL.parameters)
         if invalid is None and call.arguments is not None:
             review = Review(**{name: call.arguments[name] for name in REVIEW_TOOL.parameters["properties"]})
-            invalid = _unfounded(review, readme, run)
-            if invalid is None:
+            text, invalid = _find_line(review.log_step, review.log_line, run.steps)
+            if readme.find(review.readme_quote) is None:
+                invalid = "readme_quote is not in the README. Copy the words exactly."
+            if not invalid:
                 run.reviewer_answers.append(ReviewerAnswer(call.arguments, turn.text, ""))
-                return review
+                return replace(review, log_quote=text)
         problem = invalid or ""
         run.reviewer_answers.append(ReviewerAnswer(call.arguments, turn.text, problem))
         message = [
@@ -57,53 +58,35 @@ async def review_run(readme: Readme, run: AgentRun, findings: list[str], provide
     raise ModelError(f"the Reviewer gave no valid review: {problem}")
 
 
-def _unfounded(review: Review, readme: Readme, run: AgentRun) -> str | None:
-    if readme.find(review.readme_quote) is None:
-        return "readme_quote is not in the README. Copy the words exactly."
-    return _check_log_quote(review.log_step, review.log_quote.strip(), run.steps)
-
-
-def _check_log_quote(number: int, quote: str, steps: list[Step]) -> str | None:
-    """The quote has to be a line of that step's output, or a long enough part of one."""
-    lines = {step.number: _lines(step) for step in steps}
-    if number not in lines:
-        return f"there is no step {number}. The log has steps 1 to {len(steps)}."
-    if not quote:
-        return "log_quote is empty."
-    if len(quote.splitlines()) > 1:
-        return "log_quote has more than one line. Give one line."
-    if _is_in(quote, lines[number]):
-        return None
-    if not lines[number]:
-        return f"step {number} has no output. Choose a step that has."
-    if elsewhere := [str(other) for other, found in lines.items() if _is_in(quote, found)]:
-        return f"log_quote is not in the output of step {number}. It is in step {', '.join(elsewhere)}."
-    if any(quote in line for line in lines[number]):
-        return (
-            f"log_quote is only a small part of a line in step {number}."
-            f" Copy the whole line, or at least {MIN_PART} characters of it."
-        )
-    for line in lines[number]:
-        at = line.find(quote[:10])
-        close = SequenceMatcher(None, quote, line[:2000], autojunk=False).ratio() > 0.9
-        if at != -1 or close:
-            real = line[max(at, 0) :]
-            pairs = zip(quote, real, strict=False)
-            same = next((i for i, (a, b) in enumerate(pairs) if a != b), min(len(quote), len(real)))
-            return (
-                f"log_quote differs from the line in step {number} after {quote[:same][-30:]!r}:"
-                f" you wrote {quote[same:][:30]!r}, but the log has {real[same:][:30]!r}."
-                " Copy it exactly, or choose a shorter part."
-            )
-    return f"no line in the output of step {number} says that."
-
-
-def _is_in(quote: str, lines: list[str]) -> bool:
-    return quote in lines or (len(quote) >= MIN_PART and any(quote in line for line in lines))
+def _find_line(step_number: int, line_number: int, steps: list[Step]) -> tuple[str, str]:
+    """The text of a line the Reviewer pointed at, or why there is none."""
+    step = next((step for step in steps if step.number == step_number), None)
+    if step is None:
+        return "", f"there is no step {step_number}. The log has steps 1 to {len(steps)}."
+    lines = _lines(step)
+    if not any(lines):
+        return "", f"step {step_number} has no output. Choose a step that has."
+    if not 1 <= line_number <= len(lines):
+        return "", f"step {step_number} has no line {line_number}. It has lines 1 to {len(lines)}."
+    if line_number not in _shown(lines):
+        return "", f"line {line_number} of step {step_number} was left out, so you haven't seen it."
+    if not lines[line_number - 1]:
+        return "", f"line {line_number} of step {step_number} is empty."
+    return lines[line_number - 1], ""
 
 
 def _lines(step: Step) -> list[str]:
-    return [line.strip() for line in clean(step.output).splitlines() if line.strip()]
+    return [line.strip() for line in clean(step.output).strip().splitlines()]
+
+
+def _shown(lines: list[str]) -> list[int]:
+    """Numbers of the lines the Reviewer sees: all, or the first and last ones."""
+    sizes = [min(len(line), LINE_LENGTH) + 1 for line in lines]
+    if sum(sizes) <= OUTPUT_START + OUTPUT_END:
+        return list(range(1, len(lines) + 1))
+    first = [n for n in range(1, len(lines) + 1) if sum(sizes[:n]) <= OUTPUT_START]
+    last = [n for n in range(1, len(lines) + 1) if sum(sizes[n - 1 :]) <= OUTPUT_END]
+    return sorted({*first, *last})
 
 
 def _describe(readme: Readme, run: AgentRun, findings: list[str]) -> str:
@@ -125,10 +108,13 @@ def _describe_step(step: Step) -> str:
     if step.refused:
         lines.append(f"Not run: {step.decision.reason}")
         return "\n".join(lines)
-    output = clean(step.output)
-    if len(output) > OUTPUT_START + OUTPUT_END:
-        # Cut between lines, so that every line shown can be quoted.
-        start = output[:OUTPUT_START].rpartition("\n")[0] or output[:OUTPUT_START]
-        end = output[-OUTPUT_END:].partition("\n")[2] or output[-OUTPUT_END:]
-        output = f"{start}\n[...]\n{end}"
-    return "\n".join([*lines, f"Result: {step.outcome}", f"Output:\n{output or '(nothing)'}"])
+    lines += [f"Result: {step.outcome}", "Output:"]
+    output = _lines(step)
+    previous = 0
+    for number in _shown(output) if any(output) else []:
+        if number != previous + 1:
+            lines.append("[lines left out]")
+        text = output[number - 1]
+        lines.append(f"{number}| {text[:LINE_LENGTH]}{' [...]' if len(text) > LINE_LENGTH else ''}")
+        previous = number
+    return "\n".join(lines if previous else [*lines, "(nothing)"])
