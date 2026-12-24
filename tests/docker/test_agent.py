@@ -1,0 +1,136 @@
+"""The shell and the whole README test in real containers, with a fake model."""
+
+import asyncio
+import re
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+
+from newcomer.agent.newcomer import AgentLimits
+from newcomer.agent.run import TestReport, test_readme
+from newcomer.repo.archive import tar_stream
+from newcomer.repo.snapshot import read_entries, snapshot_repo
+from newcomer.sandbox.container import create_sandbox
+from newcomer.sandbox.image import ensure_image
+from newcomer.sandbox.session import ShellSession
+from newcomer.sandbox.types import SandboxLimits
+from tests.fakes import FakeProvider, call, finish, review, run, start
+from tests.fixture_repos import fixture_repo
+from tests.helpers import STARTED, container_exists, make_repo
+
+LIMITS = SandboxLimits(lifetime_seconds=300)
+
+
+def in_shell(root: Path, act: Callable[[ShellSession], Awaitable[None]]) -> None:
+    async def main() -> None:
+        sandbox = await create_sandbox(await ensure_image(print), LIMITS)
+        try:
+            await sandbox.copy_in(tar_stream(read_entries(snapshot_repo(root))))
+            session = ShellSession(sandbox)
+            await session.prepare_repo()
+            await act(session)
+        finally:
+            await sandbox.dispose()
+
+    asyncio.run(main())
+
+
+def test_the_shell_remembers_and_survives(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, {"app/a.txt": "1"})
+
+    async def act(session: ShellSession) -> None:
+        async def output(command: str, seconds: float = 60) -> str:
+            return (await session.run(command, timeout_seconds=seconds)).output.strip()
+
+        log = await output("git log --format='%an <%ae> %s'; git status --short")
+        assert log == "Project Author <author@example.com> Initial commit"
+
+        await output("cd app && export COLOR='dark blue' && plain=1")
+        assert session.cwd == "app"
+        assert await output('echo "$PWD $COLOR $plain"') == "/work/repo/app dark blue 1"
+
+        await output("python3 -m venv /tmp/env")
+        await output(". /tmp/env/bin/activate")
+        assert await output("which python") == "/tmp/env/bin/python"
+        await output("deactivate")
+        assert await output("which python") != "/tmp/env/bin/python"
+
+        # None of these may end the session or hang it.
+        assert (await session.run("exit 3", timeout_seconds=60)).exit_code == 3
+        assert (await session.run("cat", timeout_seconds=60)).exit_code == 0
+        slow = await session.run("echo before; sleep 60", timeout_seconds=2)
+        assert (slow.exit_code, slow.output.strip()) == (None, "before\nTerminated")
+        assert slow.seconds < 15
+        assert await output("echo $COLOR") == "dark blue"
+
+        await output("mise use -g node@22", 240)
+        assert (await output("node --version")).startswith("v22.")
+
+    in_shell(root, act)
+
+
+def test_background_servers_and_urls(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, {"index.html": "<p>hi</p>"})
+
+    async def act(session: ShellSession) -> None:
+        server = await session.start("python3 -m http.server 4000", 1)
+        assert await session.is_running(server)
+        page = await session.request("http://localhost:4000", wait_seconds=10)
+        assert (page.status, page.body) == (200, "<p>hi</p>")
+        assert (await session.request("http://localhost:4000/no")).status == 404
+        assert (await session.request("http://localhost:4001")).status is None
+        assert (await session.request("https://pypi.org/")).status is None
+        assert "GET / " in await session.background_output(server)
+
+        crashed = await session.start("echo oops; exit 7", 2)
+        assert not await session.is_running(crashed)
+        assert await session.exit_code(crashed) == 7
+        assert await session.background_output(crashed) == "oops"
+
+    in_shell(root, act)
+
+
+def test_repo(root: Path, model: FakeProvider, reviewer: FakeProvider) -> TestReport:
+    lines: list[str] = []
+    report = asyncio.run(
+        test_readme(
+            root, model, reviewer, sandbox_limits=LIMITS, agent_limits=AgentLimits(), log=lines.append
+        )
+    )
+    names = re.findall(STARTED, "\n".join(lines))
+    assert len(names) == (1 if report.replayed is None else 2)
+    assert not any(container_exists(name) for name in names)
+    return report
+
+
+test_repo.__test__ = False  # type: ignore[attr-defined]
+
+
+def test_a_good_repo_passes(tmp_path: Path) -> None:
+    model = FakeProvider(
+        run("npm install"),
+        start("npm start"),
+        call("check_url", url="http://localhost:3000"),
+        finish("passed", [3]),
+    )
+    reviewer = FakeProvider(
+        review("Open http://localhost:3000 to see the list of notes", 2, "Listening on http://localhost:3000")
+    )
+    report = test_repo(fixture_repo(tmp_path, "margin-notes"), model, reviewer)
+    assert (report.verdict.result, report.replayed) == ("passed", None)
+
+
+def test_a_broken_repo_is_stuck_and_the_failure_is_repeated(tmp_path: Path) -> None:
+    model = FakeProvider(run("npm install"), start("npm run serve"), finish("stuck"))
+    reviewer = FakeProvider(
+        review(
+            "Start the service",
+            2,
+            'npm error Missing script: "serve"',
+            cause="readme",
+            project_worked=False,
+            problem="Wrong.",
+        )
+    )
+    report = test_repo(fixture_repo(tmp_path, "tripcalc"), model, reviewer)
+    assert report.replayed is True
+    assert (report.verdict.result, report.verdict.stuck_at) == ("stuck", "npm run serve")

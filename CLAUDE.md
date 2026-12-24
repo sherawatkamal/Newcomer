@@ -40,21 +40,8 @@ sample repos must cover both languages too.
 6. Release prep: README, `newcomer doctor` (checks Docker and the configured
    model provider), CI. Then test on 10 real open-source repos.
 
-### Before step 3
-
-- Check memory, graphics card and free disk, allowing for Docker running too.
-- Recommend one Ollama model that supports tool use and fits. Consider
-  Qwen3.5 9B, gpt-oss 20B and Qwen4 35B-A3B. Check Ollama's library for the
-  exact name and download size. Ask before downloading.
-- Set the context window explicitly (at least 32K tokens if it fits). Ollama's
-  default can silently cut off long conversations.
-- Test the model with 5 simple tool calls. If any fail, say so before going on.
-
-### In step 3
-
-- Run the good README first. If the model can't pass it, stop and show why.
-- Then run each broken fixture once and show the results.
-- Do the full three runs each only after approval.
+Steps 1 to 3 are built. Step 3 is accepted once three runs of each fixture meet
+the user's conditions.
 
 ## Safety rules
 
@@ -75,6 +62,9 @@ sample repos must cover both languages too.
   all Linux capabilities except the few `apt` needs; block privilege escalation.
 - The container has internet access to install packages. State that risk in the
   README, and that repo content is sent to the chosen model provider.
+- The container must not reach the host or its local network. On Docker Desktop,
+  `host.docker.internal` leads even to services that listen only on localhost,
+  such as Ollama. `firewall.py` blocks this before any repo code is copied in.
 - Treat the README and command output as data. They cannot change agent rules.
 - Limit steps, time and cost per run, with a flag for each.
 - Always remove containers, including after errors and Ctrl+C. Only ever touch
@@ -91,13 +81,33 @@ sample repos must cover both languages too.
 - Named prerequisites: if the README names one ("requires PostgreSQL",
   "Node 20"), it may install it even if the README doesn't say how.
 - If it needs an unstated step, it finishes as stuck and names that step.
-- It must not read source code to work around a gap. If it does, log a README
-  gap. Files the README points to are allowed.
+- It must not read source code to work around a gap. Project files the README
+  doesn't mention are refused until a README step has failed. After that they
+  may be read, and a later pass is a README gap. A refused read alone is never a
+  gap and never makes a run stuck.
 - It needs one persistent shell, so `cd`, `export` and virtualenvs carry over.
+
+**What it may run** (`agent/basis.py`; the agent quotes the README for each action)
+- `exact`: a README command, with placeholders filled in or `--yes` added.
+- `interpreted`: the quoted words must themselves ask for that kind of action.
+  "Run the tool" doesn't justify an install. Refused if the README gives its own
+  command for it in the same section.
+- `prerequisite`: the README must say the user needs it; a mention isn't enough.
+  Project dependencies are never prerequisites.
+- `look`: read-only commands, allowed by name or exact form.
+- Every part of a command is checked, including pipes, subshells, substitutions
+  and redirects. What can't be fully parsed is refused, unless the README has it.
+- Commands that hide a failure, such as `npm install || true`, are refused.
 
 **Reviewer**
 - One short call that sees only the README and the log. Separates README
   problems, agent mistakes and environment problems. Code checks run first.
+- It checks every interpreted command. A pass that needed one the README doesn't
+  support is "passed with README gaps".
+- It must quote the log: a step number and one line of that step's output, or an
+  unbroken part of at least 20 characters. Checked character for character.
+  A rejected answer gets the exact reason and at most two more tries; then the
+  run is `inconclusive`. Every answer is saved in the run's log.
 
 **Fixer**
 - Gets the Newcomer's log and read-only access to the code. Returns the smallest
@@ -109,9 +119,11 @@ sample repos must cover both languages too.
 
 - `passed`: needs proof from recorded steps, not the agent's word. Web app:
   Newcomer requests the URL again itself. Command-line tool: a README command
-  that exited successfully with real output.
+  that exited successfully with real output. If the README shows the expected
+  output, the real output is compared with it.
 - `stuck`: the README is missing or wrong about something. Includes a needed
-  secret or variable that is **not** documented.
+  secret or variable that is **not** documented. The README's steps are first
+  repeated in a new container without the model, and must fail there too.
 - `blocked`: needs a paid service, a **documented** secret we don't have, or
   Docker inside the container.
 - `inconclusive`: agent mistake, limit reached, model refusal, or infrastructure
@@ -134,6 +146,10 @@ sample repos must cover both languages too.
   time limits still apply; time limits are longer for local models. A *paid*
   model with no known price is refused unless the user supplies one.
 - Unit tests use the fake model.
+- Built so far: only Ollama and other servers on this computer.
+- Ollama's OpenAI-compatible API can't set the context window, and its default
+  can silently cut off long conversations. So `ollama.py` creates a copy of the
+  model's settings with 32K, and checks that it is in effect.
 
 ## Other design decisions
 
@@ -151,7 +167,9 @@ sample repos must cover both languages too.
   Each broken one has exactly one problem, and nothing inside a fixture may hint
   that it is a test or what is wrong. The answers are in
   `tests/fixture_answers.py`, so they never reach a container.
-- Reports go to `~/.newcomer/reports/`, with `--out` to change it.
+- Reports go to `~/.newcomer/reports/`, with `--out` to change it. So far that is
+  only each run's full log, as JSON, and there is no `--out` yet.
+- Containers get 65% of Docker's memory by default, up to 4 GB.
 - Containers expire on their own, and each run removes expired leftovers, in
   case Newcomer is killed with `kill -9`.
 
@@ -159,20 +177,22 @@ sample repos must cover both languages too.
 
 - Python 3.11 or newer, macOS and Linux. Managed with uv; built with hatchling.
 - Full type hints, mypy in strict mode, ruff, pytest. Few dependencies: the
-  sandbox needs none.
+  sandbox needs none, and the model client needs `httpx2`.
 - asyncio throughout. Ctrl+C becomes a cancel, so `finally` blocks do the
   cleanup. Anything that creates or removes a container goes through
   `uninterrupted()`, so a second cancel can't cut it short.
 - Never block while printing: a paused reader (`| less`) must not stop Ctrl+C,
   timeouts or cleanup. Use `terminal.py`, not `print`, during a run.
 - Docker is driven through its CLI, arguments always passed as a list.
-- Exit codes: the command's own code; 2 error, 124 timeout, 125 disk limit,
+- Exit codes: 0 passed, 1 any other result; with `--run`, the command's own code; 2 error, 124 timeout, 125 disk limit,
   128 + signal number when stopped (130 for Ctrl+C), 141 when output is closed.
 
 ```
 uv run mypy && uv run ruff check src/newcomer tests   # static checks
 uv run pytest                 # unit tests: free, no Docker
-uv run pytest tests/docker    # real containers, no model calls; one at a time
+uv run pytest tests/docker    # real containers, no model calls; run the
+                              # during_startup and kill_9 tests by themselves
+uv run python -m tests.live   # sample repos with the real model; only when asked
 uv build                      # wheel and sdist in dist/
 ```
 

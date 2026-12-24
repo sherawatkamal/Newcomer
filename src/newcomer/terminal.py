@@ -42,7 +42,7 @@ async def write_output(text: str, stream: StreamName) -> None:
 
 def log(message: str) -> None:
     """Prints a status line, or gives up if nobody reads it. Cleanup must go on."""
-    data = f"[newcomer] {message}\n".encode("utf-8", "replace")
+    data = f"[newcomer] {clean(message)}\n".encode("utf-8", "replace")
     with contextlib.suppress(OSError):
         while data and select.select([], [2], [], 0.5)[1]:
             data = data[os.write(2, data[: select.PIPE_BUF]) :]

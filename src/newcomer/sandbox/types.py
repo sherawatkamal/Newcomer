@@ -11,7 +11,8 @@ OutputHandler = Callable[[str, StreamName], Awaitable[None]]
 @dataclass(frozen=True)
 class SandboxLimits:
     cpus: float = 2
-    memory_mb: int = 4096
+    memory_mb: int | None = None
+    """None: as much as fits, up to 4096."""
     processes: int = 512
     disk_mb: int = 8192
     """Checked every few seconds, so a fast writer can overshoot."""
@@ -37,6 +38,9 @@ class Sandbox(Protocol):
 
     async def copy_in(self, tar: Iterable[bytes]) -> None:
         """Unpacks a tar stream into the repo folder."""
+
+    async def write_file(self, path: str, content: str) -> None:
+        """Writes a file inside the container."""
 
     async def exec(
         self, command: str, *, timeout_seconds: float, on_output: OutputHandler | None = None

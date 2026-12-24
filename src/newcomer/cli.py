@@ -4,25 +4,33 @@ import math
 import signal
 import traceback
 from collections.abc import Sequence
+from urllib.parse import urlsplit
 
+from newcomer.agent.newcomer import AgentLimits
+from newcomer.agent.run import TestReport, test_readme
 from newcomer.errors import UserError
+from newcomer.models.ollama import prepare_ollama
+from newcomer.models.openai_compatible import OpenAICompatibleProvider
+from newcomer.report import save_log
 from newcomer.sandbox.run_command import run_command_in_sandbox
 from newcomer.sandbox.types import SandboxLimits
 from newcomer.terminal import OutputClosedError, log, write_output
 
+EXIT_NOT_PASSED = 1
 EXIT_ERROR = 2
 EXIT_TIMEOUT = 124
 EXIT_DISK_LIMIT = 125
 EXIT_OUTPUT_CLOSED = 128 + signal.SIGPIPE
 
 DEFAULTS = SandboxLimits()
+AGENT_DEFAULTS = AgentLimits()
+DEFAULT_RUN_TIMEOUT = 600.0
+DEFAULT_STEP_TIMEOUT = AGENT_DEFAULTS.command_seconds
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     try:
-        if args.run is None:
-            raise UserError("The README test isn't built yet. For now, pass --run. See --help.")
         return asyncio.run(_run(args))
     except UserError as error:
         log(str(error))
@@ -32,21 +40,24 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 async def _run(args: argparse.Namespace) -> int:
+    timeout = args.timeout or (DEFAULT_RUN_TIMEOUT if args.run else DEFAULT_STEP_TIMEOUT)
     limits = SandboxLimits(
         cpus=args.cpus,
         memory_mb=args.memory,
         processes=args.processes,
         disk_mb=args.disk,
         # Room for copying files in before the command's own clock starts.
-        lifetime_seconds=math.ceil(args.timeout) + 600,
+        lifetime_seconds=math.ceil(timeout) + 600,
     )
     stop = _StopOnSignals()
     try:
+        if args.run is None:
+            return await _test_readme(args, limits, timeout)
         result = await run_command_in_sandbox(
             args.path,
             args.run,
             limits=limits,
-            timeout_seconds=args.timeout,
+            timeout_seconds=timeout,
             log=log,
             on_output=write_output,
         )
@@ -58,7 +69,7 @@ async def _run(args: argparse.Namespace) -> int:
         return EXIT_OUTPUT_CLOSED
 
     if result.stopped_by == "timeout":
-        log(f"Stopped: the command ran longer than {args.timeout:g}s")
+        log(f"Stopped: the command ran longer than {timeout:g}s")
         return EXIT_TIMEOUT
     if result.stopped_by == "disk-limit":
         log(f"Stopped: the container used more than {limits.disk_mb} MB of disk")
@@ -66,6 +77,48 @@ async def _run(args: argparse.Namespace) -> int:
     assert result.exit_code is not None
     log(f"Command exited with code {result.exit_code}")
     return result.exit_code
+
+
+async def _test_readme(args: argparse.Namespace, limits: SandboxLimits, command_seconds: float) -> int:
+    if urlsplit(args.base_url).hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise UserError("Only models on this computer are supported so far.")
+
+    providers: dict[str, OpenAICompatibleProvider] = {}
+    try:
+        for model in dict.fromkeys((args.model, args.reviewer_model or args.model)):
+            name = await prepare_ollama(args.base_url, model, args.context, log)
+            providers[model] = OpenAICompatibleProvider(
+                args.base_url, name, context_tokens=args.context, reply_timeout_seconds=args.reply_timeout
+            )
+        report = await test_readme(
+            args.path,
+            providers[args.model],
+            providers[args.reviewer_model or args.model],
+            sandbox_limits=limits,
+            agent_limits=AgentLimits(args.max_steps, args.max_minutes * 60, command_seconds),
+            log=log,
+        )
+    finally:
+        for provider in providers.values():
+            await provider.close()
+    log(f"Full log: {save_log(report)}")
+    await write_output(_summary(report), "stdout")
+    return 0 if report.verdict.result == "passed" else EXIT_NOT_PASSED
+
+
+def _summary(report: TestReport) -> str:
+    verdict = report.verdict
+    lines = [f"Result: {verdict.result}", verdict.reason]
+    if verdict.stuck_at:
+        lines.append(f"Stopped at: {verdict.stuck_at}")
+    for title, problems in (
+        ("README problem", verdict.readme_problems),
+        ("Agent mistake", verdict.agent_mistakes),
+        ("Environment problem", verdict.environment_problems),
+    ):
+        lines += [f"{title}: {problem}" for problem in problems if problem != verdict.reason]
+    lines.append(f"{len(report.run.steps)} steps, {report.seconds:.0f} seconds")
+    return "\n".join(lines) + "\n"
 
 
 class _StopOnSignals:
@@ -90,24 +143,68 @@ class _StopOnSignals:
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="newcomer",
-        description="Copies the git-tracked files of a repo into a fresh Docker container, "
-        "runs one command there, and removes the container.",
+        description="Tests whether a new user can get a project running using only its README, "
+        "in a fresh Docker container. Exits with 0 if they can.",
         allow_abbrev=False,
     )
     parser.add_argument("path", help="root folder of a git repository")
-    parser.add_argument("--run", metavar="COMMAND", help="command to run inside the container")
+    parser.add_argument(
+        "--run", metavar="COMMAND", help="only run this command in the container; no model is used"
+    )
+    parser.add_argument("--model", default="qwen3.5:9b", help="follows the README (default %(default)s)")
+    parser.add_argument(
+        "--reviewer-model", metavar="MODEL", help="reviews the log (default: same as --model)"
+    )
+    parser.add_argument(
+        "--base-url",
+        metavar="URL",
+        default="http://127.0.0.1:11434/v1",
+        help="OpenAI-compatible model server (default: Ollama)",
+    )
+    parser.add_argument(
+        "--context",
+        metavar="TOKENS",
+        type=_positive_int,
+        default=32768,
+        help="context window (default %(default)s)",
+    )
+    parser.add_argument(
+        "--max-steps",
+        metavar="N",
+        type=_positive_int,
+        default=AGENT_DEFAULTS.max_steps,
+        help="default %(default)s",
+    )
+    parser.add_argument(
+        "--max-minutes",
+        metavar="N",
+        type=_positive_float,
+        default=AGENT_DEFAULTS.max_seconds / 60,
+        help="time limit for the agent (default %(default)g)",
+    )
+    parser.add_argument(
+        "--reply-timeout",
+        metavar="SECONDS",
+        type=_positive_float,
+        default=300.0,
+        help="time limit for one model reply (default %(default)g)",
+    )
     parser.add_argument(
         "--timeout",
         metavar="SECONDS",
         type=_positive_float,
-        default=600.0,
-        help="stop the command after this long (default 600)",
+        default=None,
+        help="time limit for one command (default 300, or 600 with --run)",
     )
     parser.add_argument(
         "--cpus", metavar="N", type=_positive_float, default=DEFAULTS.cpus, help="default %(default)s"
     )
     parser.add_argument(
-        "--memory", metavar="MB", type=_positive_int, default=DEFAULTS.memory_mb, help="default %(default)s"
+        "--memory",
+        metavar="MB",
+        type=_positive_int,
+        default=None,
+        help="default: 65%% of what Docker has, up to 4096",
     )
     parser.add_argument(
         "--processes", metavar="N", type=_positive_int, default=DEFAULTS.processes, help="default %(default)s"
