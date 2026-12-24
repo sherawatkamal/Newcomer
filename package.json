@@ -1,0 +1,27 @@
+{
+  "name": "firstrun-cli",
+  "version": "0.1.0",
+  "description": "Test whether a new user can get a project running using only its README.",
+  "type": "module",
+  "bin": {
+    "firstrun": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "docker"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli.js",
+    "test": "node --test 'test/unit/*.test.ts'",
+    "test:docker": "npm run build && node --test --test-concurrency=1 'test/docker/*.test.ts'",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2"
+  }
+}
