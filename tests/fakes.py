@@ -38,6 +38,7 @@ def review(quote: str, step: int, line: int = 1, **changes: Any) -> Turn:
         "log_line": line,
         "unsupported_steps": [],
         "problem": "None.",
+        "readme_should_say": "",
     }
     return call("submit_review", **{**arguments, **changes})
 
@@ -47,7 +48,7 @@ class FakeProvider:
 
     def __init__(self, *replies: Reply, context_tokens: int = 32768) -> None:
         self.context_tokens = context_tokens
-        self.settings = {"model": "fake", "seed": 7}
+        self.settings = {"model": "fake", "seed": 7, "local": True}
         self.replies = list(replies)
         self.received: list[str] = []
         self.system = ""

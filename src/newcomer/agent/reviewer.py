@@ -22,6 +22,7 @@ class Review:
     log_line: int
     unsupported_steps: list[int]
     problem: str
+    readme_should_say: str = ""
     log_quote: str = ""
     """The whole line, copied from the log by our own code."""
 

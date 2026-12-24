@@ -40,7 +40,7 @@ sample repos must cover both languages too.
 6. Release prep: README, `newcomer doctor` (checks Docker and the configured
    model provider), CI. Then test on 10 real open-source repos.
 
-Steps 1 to 3 are done. In step 3, 14 of 15 runs of the fixtures were correct, and
+Steps 1 to 4 are done. In step 3, 14 of 15 runs of the fixtures were correct, and
 the other was `inconclusive`.
 
 ## Safety rules
@@ -112,6 +112,7 @@ silent for 8 seconds is stopped. The agent is told to use
   problems, agent mistakes and environment problems. Code checks run first.
 - It checks every interpreted command. A pass that needed one the README doesn't
   support is "passed with README gaps".
+- It also suggests what the README should say. Reports call that untested.
 - It points at its evidence with a step number and a line number, and our code
   copies the line. It never retypes output: the model makes copying mistakes.
   A rejected answer gets the exact reason and at most two more tries; then the
@@ -178,8 +179,15 @@ silent for 8 seconds is stopped. The agent is told to use
   Each broken one has exactly one problem, and nothing inside a fixture may hint
   that it is a test or what is wrong. The answers are in
   `tests/fixture_answers.py`, so they never reach a container.
-- Reports go to `~/.newcomer/reports/`, with `--out` to change it. So far that is
-  only each run's full log, as JSON, and there is no `--out` yet.
+- Reports go to `~/.newcomer/reports/`, with `--out` to change it: a Markdown
+  report and a JSON log per run. The JSON has a `schema_version`; `report.py`
+  must keep reading older ones, back to the logs from before it existed.
+- The terminal report puts the result first in one plain sentence and never takes
+  more than 24 lines. `inconclusive` always says that the README is not blamed.
+- Everything saved or shown in a report goes through `redact.py`, which removes
+  control codes and hides what looks like a secret.
+- `newcomer report <log>` rebuilds the report without a model or Docker, and
+  never changes the log.
 - Containers get 65% of Docker's memory by default, up to 4 GB.
 - Containers expire on their own, and each run removes expired leftovers, in
   case Newcomer is killed with `kill -9`.
@@ -195,7 +203,8 @@ silent for 8 seconds is stopped. The agent is told to use
 - Never block while printing: a paused reader (`| less`) must not stop Ctrl+C,
   timeouts or cleanup. Use `terminal.py`, not `print`, during a run.
 - Docker is driven through its CLI, arguments always passed as a list.
-- Exit codes: 0 passed, 1 any other result; with `--run`, the command's own code; 2 error, 124 timeout, 125 disk limit,
+- Exit codes: 0 passed, 1 stuck, 3 passed with README gaps, 4 blocked,
+  5 inconclusive; with `--run`, the command's own code; 2 error, 124 timeout, 125 disk limit,
   128 + signal number when stopped (130 for Ctrl+C), 141 when output is closed.
 
 ```

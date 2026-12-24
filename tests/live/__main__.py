@@ -14,7 +14,7 @@ from newcomer.agent.newcomer import AgentLimits
 from newcomer.agent.run import TestReport, test_readme
 from newcomer.models.ollama import prepare_ollama
 from newcomer.models.openai_compatible import OpenAICompatibleProvider
-from newcomer.report import save_log
+from newcomer.report import save_report
 from newcomer.sandbox.types import SandboxLimits
 from tests.fixture_answers import FIXTURES, FixtureAnswer
 from tests.fixture_repos import fixture_repo
@@ -35,7 +35,7 @@ def is_right(fixture: FixtureAnswer, report: TestReport) -> bool:
 async def main(seed: int, folders: list[str]) -> None:
     name = await prepare_ollama(BASE_URL, MODEL, CONTEXT, print)
     provider = OpenAICompatibleProvider(
-        BASE_URL, name, context_tokens=CONTEXT, reply_timeout_seconds=300, seed=seed
+        BASE_URL, name, context_tokens=CONTEXT, reply_timeout_seconds=300, seed=seed, name=MODEL
     )
     try:
         for fixture in FIXTURES:
@@ -51,7 +51,7 @@ async def main(seed: int, folders: list[str]) -> None:
                     agent_limits=AgentLimits(),
                     log=lambda line: print(line, flush=True),
                 )
-            print(f"Full log: {save_log(report)}")
+            print(f"Full report: {save_report(report)[0]}")
             verdict = report.verdict
             print(f"{'RIGHT' if is_right(fixture, report) else 'WRONG'}: {verdict.result}: {verdict.reason}")
             print(f"stopped at: {verdict.stuck_at or '-'}; {report.seconds:.0f} s;", end=" ")

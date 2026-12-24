@@ -13,7 +13,7 @@ from newcomer.agent.reviewer import review_run
 from newcomer.agent.run import TestReport
 from newcomer.agent.verdict import Verdict, code_findings, decide, failing_step
 from newcomer.models.types import ModelError, Turn
-from newcomer.report import save_log
+from newcomer.report import save_report
 from newcomer.sandbox.session import ShellResult
 from tests.fakes import FakeProvider, FakeSession, Reply, call, finish, review, run, start
 
@@ -447,7 +447,7 @@ def test_the_log_is_saved_with_every_reviewer_answer(tmp_path: Path) -> None:
     agent_run, _ = follow("web", SERVER, *GOOD_WEB)
     verdict, _ = judge("web", agent_run, review("Start", 3, 5), review("Start", 2))
     report = TestReport(verdict, agent_run, None, "", None, 1, "my repo", WEB.text)
-    path = save_log(report, tmp_path / "reports")
+    path = save_report(report, tmp_path / "reports")[0].with_suffix(".json")
     saved = json.loads(path.read_text())
     assert path.name.startswith("my-repo-")
     assert path.stat().st_mode & 0o777 == 0o600

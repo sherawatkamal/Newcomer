@@ -1,6 +1,7 @@
 import json
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx2
 
@@ -23,13 +24,19 @@ class OpenAICompatibleProvider:
         context_tokens: int,
         reply_timeout_seconds: float,
         seed: int = 1,
+        name: str = "",
         api_key: str | None = None,
         transport: httpx2.AsyncBaseTransport | None = None,
     ) -> None:
         self.model = model
         self.context_tokens = context_tokens
         self._seed = seed
-        self.settings = {"model": model, "context_tokens": context_tokens, "seed": seed}
+        self.settings = {
+            "model": name or model,
+            "context_tokens": context_tokens,
+            "seed": seed,
+            "local": is_on_this_computer(base_url),
+        }
         self._timeout = reply_timeout_seconds
         self._client = httpx2.AsyncClient(
             base_url=base_url.rstrip("/") + "/",
@@ -148,6 +155,10 @@ class OpenAICompatibleConversation:
 
     def _characters(self) -> int:
         return sum(map(_size, self._messages))
+
+
+def is_on_this_computer(base_url: str) -> bool:
+    return urlsplit(base_url).hostname in ("localhost", "127.0.0.1", "::1")
 
 
 def _size(message: dict[str, Any]) -> int:

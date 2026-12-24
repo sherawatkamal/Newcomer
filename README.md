@@ -4,8 +4,8 @@ Newcomer tests whether a new user can get your project running using only its
 README. It copies your repo into a fresh Docker container, where an AI agent
 follows the README and reports where it gets stuck.
 
-> **Early development.** Newcomer can test a README with a local AI model. It
-> can't write a full report or suggest fixes yet, and it isn't on PyPI yet.
+> **Early development.** Newcomer can test a README with a local AI model and
+> report the result. It can't fix a README yet, and it isn't on PyPI yet.
 
 ## Requirements
 
@@ -34,19 +34,40 @@ uv run newcomer path/to/repo
 The first run builds a container image of about 2 GB, which takes a few minutes.
 After that, a small project takes one or two minutes.
 
-The result is one of these:
+The result is one of these. In CI, use the exit code to tell them apart:
 
-- **passed**: the project worked by following the README. Newcomer checks this
-  itself and doesn't rely on the agent's word.
-- **passed with README gaps**: it worked, but the README left something out.
-- **stuck**: the README is missing something or is wrong.
-- **blocked**: the README asks for something that isn't available in the test,
-  such as a paid account.
-- **inconclusive**: the test itself went wrong. This says nothing about the README.
+| Result | Exit code | Meaning |
+|---|---|---|
+| passed | 0 | The project worked by following the README. Newcomer checks this itself and doesn't rely on the agent's word. |
+| stuck | 1 | The README is missing something or is wrong. |
+| passed with README gaps | 3 | It worked, but the README left something out. |
+| blocked | 4 | The README asks for something that isn't available in the test, such as a paid account. |
+| inconclusive | 5 | The test itself went wrong. This says nothing about the README. |
 
-The exit code is 0 for "passed", 1 for any other result, and 2 for an error. The
-full log of each run is saved in `~/.newcomer/reports/`. It includes the output
-of your project's commands.
+Exit code 2 means that the test could not run, for example because Docker isn't
+running. If you stop it with Ctrl+C, the exit code is 130.
+
+## Reports
+
+A short report is printed at the end. Two files are saved in
+`~/.newcomer/reports/`, or in another folder with `--out`:
+
+- a Markdown report with every step, its result and its time
+- a JSON file with all the details. Its `schema_version` goes up when a field
+  changes its meaning or is removed.
+
+They include the output of your project's commands. Newcomer hides anything that
+looks like a password or key, but it can miss some, so look through a report
+before you share it.
+
+To rebuild the report of an earlier run from its JSON file, without running
+anything:
+
+```sh
+uv run newcomer report path/to/log.json
+```
+
+## Choose a model
 
 To choose another Ollama model, pass `--model`. For all options, run
 `uv run newcomer --help`.

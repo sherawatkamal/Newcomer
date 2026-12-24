@@ -1,26 +1,37 @@
 import argparse
 import asyncio
 import math
+import shutil
 import signal
+import sys
 import traceback
 from collections.abc import Sequence
-from urllib.parse import urlsplit
+from pathlib import Path
 
 from newcomer.agent.newcomer import AgentLimits
 from newcomer.agent.run import TestReport, test_readme
 from newcomer.errors import UserError
 from newcomer.models.ollama import prepare_ollama
-from newcomer.models.openai_compatible import OpenAICompatibleProvider
-from newcomer.report import save_log
+from newcomer.models.openai_compatible import OpenAICompatibleProvider, is_on_this_computer
+from newcomer.redact import redact
+from newcomer.report import (
+    EXIT_CODES,
+    REPORTS_DIR,
+    prepare_folder,
+    rebuild,
+    render_terminal,
+    save_report,
+)
 from newcomer.sandbox.run_command import run_command_in_sandbox
 from newcomer.sandbox.types import SandboxLimits
 from newcomer.terminal import OutputClosedError, log, write_output
 
-EXIT_NOT_PASSED = 1
 EXIT_ERROR = 2
 EXIT_TIMEOUT = 124
 EXIT_DISK_LIMIT = 125
 EXIT_OUTPUT_CLOSED = 128 + signal.SIGPIPE
+
+OUT_HELP = "where to save reports (default: ~/.newcomer/reports)"
 
 DEFAULTS = SandboxLimits()
 AGENT_DEFAULTS = AgentLimits()
@@ -29,9 +40,11 @@ DEFAULT_STEP_TIMEOUT = AGENT_DEFAULTS.command_seconds
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = _parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
     try:
-        return asyncio.run(_run(args))
+        if argv[:1] == ["report"]:
+            return _rebuild_report(argv[1:])
+        return asyncio.run(_run(_parse_args(argv)))
     except UserError as error:
         log(str(error))
     except Exception:
@@ -80,8 +93,9 @@ async def _run(args: argparse.Namespace) -> int:
 
 
 async def _test_readme(args: argparse.Namespace, limits: SandboxLimits, command_seconds: float) -> int:
-    if urlsplit(args.base_url).hostname not in ("localhost", "127.0.0.1", "::1"):
+    if not is_on_this_computer(args.base_url):
         raise UserError("Only models on this computer are supported so far.")
+    prepare_folder(args.out)
 
     providers: dict[str, OpenAICompatibleProvider] = {}
     try:
@@ -93,6 +107,7 @@ async def _test_readme(args: argparse.Namespace, limits: SandboxLimits, command_
                 context_tokens=args.context,
                 reply_timeout_seconds=args.reply_timeout,
                 seed=args.seed,
+                name=model,
             )
         report = await test_readme(
             args.path,
@@ -100,29 +115,37 @@ async def _test_readme(args: argparse.Namespace, limits: SandboxLimits, command_
             providers[args.reviewer_model or args.model],
             sandbox_limits=limits,
             agent_limits=AgentLimits(args.max_steps, args.max_minutes * 60, command_seconds),
-            log=log,
+            log=lambda line: log(redact(line)),
         )
     finally:
         for provider in providers.values():
             await provider.close()
-    log(f"Full log: {save_log(report)}")
-    await write_output(_summary(report), "stdout")
-    return 0 if report.verdict.result == "passed" else EXIT_NOT_PASSED
+    markdown, shown = save_report(report, args.out)
+    await _show(shown, markdown)
+    return EXIT_CODES[report.verdict.result]
 
 
-def _summary(report: TestReport) -> str:
-    verdict = report.verdict
-    lines = [f"Result: {verdict.result}", verdict.reason]
-    if verdict.stuck_at:
-        lines.append(f"Stopped at: {verdict.stuck_at}")
-    for title, problems in (
-        ("README problem", verdict.readme_problems),
-        ("Agent mistake", verdict.agent_mistakes),
-        ("Environment problem", verdict.environment_problems),
-    ):
-        lines += [f"{title}: {problem}" for problem in problems if problem != verdict.reason]
-    lines.append(f"{len(report.run.steps)} steps, {report.seconds:.0f} seconds")
-    return "\n".join(lines) + "\n"
+def _rebuild_report(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="newcomer report",
+        description="Rebuilds the report of an earlier run from its saved log, without running anything. "
+        "Exits with 0 if that worked, whatever the result of the run was.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("log", type=Path, help="a .json file from an earlier run")
+    parser.add_argument("--out", metavar="FOLDER", type=Path, default=REPORTS_DIR, help=OUT_HELP)
+    args = parser.parse_args(argv)
+    markdown, report = rebuild(args.log, args.out)
+    try:
+        asyncio.run(_show(report, markdown))
+    except OutputClosedError:
+        return EXIT_OUTPUT_CLOSED
+    return 0
+
+
+async def _show(report: TestReport, markdown: Path) -> None:
+    width = shutil.get_terminal_size().columns
+    await write_output(render_terminal(report, str(markdown), width), "stdout")
 
 
 class _StopOnSignals:
@@ -148,13 +171,18 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="newcomer",
         description="Tests whether a new user can get a project running using only its README, "
-        "in a fresh Docker container. Exits with 0 if they can.",
+        "in a fresh Docker container.",
+        epilog="Exit codes: 0 passed, 1 stuck, 2 error, 3 passed with README gaps, 4 blocked, "
+        "5 inconclusive. With --run: the command's own code. "
+        "To rebuild a report from a saved log: newcomer report LOG. "
+        "To test a folder that is itself called report: newcomer ./report",
         allow_abbrev=False,
     )
     parser.add_argument("path", help="root folder of a git repository")
     parser.add_argument(
         "--run", metavar="COMMAND", help="only run this command in the container; no model is used"
     )
+    parser.add_argument("--out", metavar="FOLDER", type=Path, default=REPORTS_DIR, help=OUT_HELP)
     parser.add_argument("--model", default="qwen3.5:9b", help="follows the README (default %(default)s)")
     parser.add_argument(
         "--reviewer-model", metavar="MODEL", help="reviews the log (default: same as --model)"

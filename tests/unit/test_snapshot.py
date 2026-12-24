@@ -123,3 +123,19 @@ def test_skips_files_deleted_on_disk_and_says_so(root: Path) -> None:
     snapshot = snapshot_repo(root)
     assert [file.path for file in snapshot.files] == ["a"]
     assert snapshot.warnings == ["b: tracked by git but missing on disk, skipped"]
+
+
+def test_uncommitted_changes_are_noted_without_running_anything(tmp_path: Path) -> None:
+    root = make_repo(tmp_path / "repo", {"a.txt": "1", "b.txt": "2", "c.txt": "3\r\n"})
+    assert snapshot_repo(root).warnings == []  # nothing committed yet
+    git(root, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "-m", "x")
+    assert snapshot_repo(root).warnings == []
+
+    marker = tmp_path / "ran"
+    git(root, "config", "filter.evil.clean", f"touch {marker}; cat")
+    git(root, "config", "core.fsmonitor", f"touch {marker}")
+    (root / "a.txt").write_text("changed")
+    assert snapshot_repo(root).warnings == ["Tested with uncommitted changes in: a.txt"]
+    (root / ".gitattributes").write_text("* filter=evil\n")
+    snapshot_repo(root)
+    assert not marker.exists()

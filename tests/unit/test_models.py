@@ -176,5 +176,5 @@ def test_the_seed_is_sent_with_every_request_and_recorded(seed: int) -> None:
         await conversation.send("two")
         return model.settings
 
-    assert asyncio.run(talk()) == {"model": "m", "context_tokens": 32768, "seed": seed}
+    assert asyncio.run(talk()) == {"model": "m", "context_tokens": 32768, "seed": seed, "local": True}
     assert [body["seed"] for body in bodies] == [seed, seed]

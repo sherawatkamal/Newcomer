@@ -1,3 +1,4 @@
+import hashlib
 import os
 import re
 import stat
@@ -53,7 +54,40 @@ def snapshot_repo(path: str | Path) -> RepoSnapshot:
 
     if not files:
         raise UserError(f'{root} has no files tracked by git. Run "git add" first.')
-    return RepoSnapshot(root, list(files.values()), warnings)
+    snapshot = RepoSnapshot(root, list(files.values()), warnings)
+    if changed := _changed_since_commit(snapshot):
+        names = ", ".join(changed[:3]) + (f" and {len(changed) - 3} more" if len(changed) > 3 else "")
+        warnings.append(f"Tested with uncommitted changes in: {names}")
+    return snapshot
+
+
+def _changed_since_commit(snapshot: RepoSnapshot) -> list[str]:
+    """Compares contents ourselves: "git status" can run programs named in the repo's config."""
+    try:
+        listing = _git(snapshot.root, "ls-tree", "-r", "-z", "HEAD")
+    except subprocess.CalledProcessError:
+        return []  # no commit yet
+    committed = {}
+    for record in listing.split("\0"):
+        if match := re.fullmatch(r"\d+ blob ([0-9a-f]+)\t(.+)", record, re.DOTALL):
+            committed[match[2]] = match[1]
+    attributes = snapshot.root / ".gitattributes"
+    if attributes.is_file() and not attributes.is_symlink() and b"filter=" in attributes.read_bytes():
+        return []  # such as Git LFS: files on disk always differ from what git stores
+    changed = []
+    for entry in read_entries(snapshot):
+        if isinstance(entry, FileEntry):
+            versions = (entry.content, entry.content.replace(b"\r\n", b"\n"))
+            stored = committed.get(entry.path, "")
+            if stored not in [_blob_hash(content, len(stored)) for content in versions]:
+                changed.append(entry.path)
+    return changed
+
+
+def _blob_hash(content: bytes, length: int) -> str:
+    algorithm = "sha256" if length == 64 else "sha1"
+    data = b"blob %d\0" % len(content) + content
+    return hashlib.new(algorithm, data, usedforsecurity=False).hexdigest()
 
 
 def read_entries(snapshot: RepoSnapshot) -> Iterator[Entry]:

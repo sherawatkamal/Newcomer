@@ -24,6 +24,8 @@ class Verdict:
     readme_problems: list[str] = field(default_factory=list)
     agent_mistakes: list[str] = field(default_factory=list)
     environment_problems: list[str] = field(default_factory=list)
+    suggestions: list[str] = field(default_factory=list)
+    """What the README should say, where our own code knows it."""
 
 
 def failing_step(run: AgentRun) -> Step | None:
@@ -137,10 +139,9 @@ def _decide_passed(run: AgentRun, readme: Readme, review: Review) -> Verdict:
         return Verdict(
             "inconclusive", f"The Reviewer doesn't agree that the project worked. {review.problem}"
         )
-    gaps = [
-        f"The README doesn't say that {name} is needed."
-        for name in runtimes_never_mentioned(run.steps, readme)
-    ]
+    runtimes = runtimes_never_mentioned(run.steps, readme)
+    gaps = [f"The README doesn't say that {name} is needed." for name in runtimes]
+    suggestions = [f"Name {name} as a requirement, with the version it needs." for name in runtimes]
     for step in run.steps:
         if step.decision.source_files and not step.refused:
             files = ", ".join(step.decision.source_files)
@@ -149,8 +150,13 @@ def _decide_passed(run: AgentRun, readme: Readme, review: Review) -> Verdict:
             )
         if step.decision.kind == "interpreted" and step.number in review.unsupported_steps:
             gaps.append(f"The README doesn't really ask for this step, but it was needed: {step.input}")
-    gaps += [f'The README shows different output for "{command}".' for command in _wrong_outputs(run)]
+            suggestions.append(f"Give this command: {step.input}")
+    for command in _wrong_outputs(run):
+        gaps.append(f'The README shows different output for "{command}".')
+        suggestions.append(f'Update the output shown for "{command}".')
     evidence = run.proof.evidence if run.proof else ""
     if gaps:
-        return Verdict("passed with README gaps", f"Proven by {evidence}", readme_problems=gaps)
+        return Verdict(
+            "passed with README gaps", f"Proven by {evidence}", readme_problems=gaps, suggestions=suggestions
+        )
     return Verdict("passed", f"Proven by {evidence}")

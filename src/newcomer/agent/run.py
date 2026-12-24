@@ -3,6 +3,7 @@
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,9 @@ class TestReport:
     readme: str = ""
     models: dict[str, dict[str, Any]] = field(default_factory=dict)
     """Each agent's model, context window and seed."""
+    created_at: str = ""
+    notes: list[str] = field(default_factory=list)
+    """Things about the copied files, such as uncommitted changes."""
 
 
 async def test_readme(
@@ -98,6 +102,8 @@ async def test_readme(
         snapshot.root.name,
         readme.text,
         {"newcomer": newcomer.settings, "reviewer": reviewer.settings},
+        datetime.now().astimezone().isoformat(" ", "seconds"),
+        snapshot.warnings,
     )
 
 
