@@ -1,0 +1,29 @@
+# Changes
+
+Versions follow [PEP 440](https://peps.python.org/pep-0440/): the tag `v0.1.0-alpha` is version `0.1.0a0` of the Python package.
+Before 1.0, anything may change. What other programs can rely on is in
+[the interfaces](docs/investigate-interfaces.md).
+
+## 0.1.0-alpha (not released yet)
+
+The first public version, a Developer Preview.
+
+### In it
+
+- `newcomer investigate` reproduces a failing command in two new containers, runs your own experiments, and
+  verifies your own patch from scratch. This needs no model.
+- **Experimental:** `--diagnose` lets a local model look for the cause, and `--fix` also lets it write a patch.
+- `verified` needs the name and result of every test, from every test command. Anything less is at most
+  `target_resolved`, which a person must review.
+- `newcomer <path>` tests whether a new user can get a project running with its README.
+- `newcomer doctor` checks that this computer has what Newcomer needs.
+
+### Known limits
+
+- Repairs fail more often than they succeed. On eight public projects: three right patches, one wrong one, four without
+  a patch, none `verified`. See [the evaluations](docs/investigate-evaluation.md).
+- Newcomer can't fix a README.
+- Only models served on your own computer are supported. It was tried with one, `qwen3.5:9b`.
+- Python with pip and Node.js with npm are found automatically. Give the setup for anything else yourself.
+- Only pytest, `node --test` and Mocha name every test. With others, no repair can be `verified`.
+- It was developed on a Mac with Docker Desktop. Windows is not supported.

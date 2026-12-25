@@ -1,0 +1,124 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: Types and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+      - run: uv sync --locked
+      - run: uv run --no-sync mypy
+      - run: uv run --no-sync ruff check src/newcomer tests tools
+      - run: uv run --no-sync ruff format --check src/newcomer tests tools
+
+  unit:
+    name: Unit tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.11", "3.12", "3.13", "3.14"]
+        include:
+          - { os: macos-latest, python: "3.11" }
+          - { os: macos-latest, python: "3.14" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked
+      - run: uv run --no-sync pytest
+
+  # Real containers with a fake model. Nothing here calls a real one.
+  docker:
+    name: Containers (${{ matrix.name }})
+    needs: [checks, unit]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: sandbox, tests: "tests/docker/test_sandbox.py tests/docker/test_network.py", only: "not (during_startup or kill_9)" }
+          - { name: sandbox alone, tests: tests/docker/test_sandbox.py, only: "during_startup or kill_9" }
+          - { name: prepared images, tests: tests/docker/test_prepared.py, only: "" }
+          - { name: README mode, tests: "tests/docker/test_agent.py tests/docker/test_fixtures.py", only: "" }
+          - { name: reproduce, tests: "tests/docker/test_reproduce_outcomes.py tests/docker/test_reproduce_repos.py", only: "" }
+          - { name: experiments, tests: "tests/docker/test_experiments.py tests/docker/test_experiments_repos.py", only: "not (same_time or after_the_other)" }
+          - { name: experiments alone, tests: tests/docker/test_experiments.py, only: "same_time or after_the_other" }
+          - { name: verify, tests: "tests/docker/test_verify.py tests/docker/test_accept.py", only: "" }
+          - { name: verify repos, tests: tests/docker/test_verify_repos.py, only: "" }
+          - { name: diagnose and repair, tests: "tests/docker/test_diagnose.py tests/docker/test_repair.py", only: "" }
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ONLY: ${{ matrix.only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+      - run: uv sync --locked
+      - run: uv run --no-sync pytest ${{ matrix.tests }} -k "$ONLY"
+      - name: Nothing may be left behind
+        if: always()
+        run: test -z "$(docker ps --all --quiet --filter name=newcomer-)"
+
+  # Skipped step by step while a branch has no dashboard/. The release workflow never skips it.
+  package:
+    name: Pages and package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+      - if: hashFiles('dashboard/package-lock.json') != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - if: hashFiles('dashboard/package-lock.json') != ''
+        working-directory: dashboard
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          npm run build
+      - run: uv sync --locked
+      - if: hashFiles('dashboard/package-lock.json') != ''
+        run: uv run --no-sync python -m tools.web_licenses
+      - run: uv build
+      - if: hashFiles('dashboard/package-lock.json') != ''
+        run: uv run --no-sync python -m tools.check_dist dist
+      - if: hashFiles('dashboard/package-lock.json') == ''
+        run: uv run --no-sync python -m tools.check_dist dist --without-pages
+      - name: It installs and starts
+        run: uvx --from dist/*.whl newcomer --help

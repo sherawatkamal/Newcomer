@@ -48,6 +48,9 @@ or the README apply to README mode only; everything else applies to both.
 6. Release prep: README, `newcomer doctor` (checks Docker and the configured
    model provider), CI. Then test on 10 real open-source repos.
 
+The alpha is being prepared: `docs/releasing.md` has the steps. `newcomer doctor` (`doctor.py`) only looks: it must never
+install, start or build anything.
+
 Steps 1 to 4 are done. In step 3, 14 of 15 runs of the fixtures were correct, and
 the other was `inconclusive`. Steps 5 and 6 are paused in favor of `investigate`.
 
@@ -322,7 +325,7 @@ silent for 8 seconds is stopped. The agent is told to use
   128 + signal number when stopped (130 for Ctrl+C), 141 when output is closed.
 
 ```
-uv run mypy && uv run ruff check src/newcomer tests   # static checks
+uv run mypy && uv run ruff check src/newcomer tests tools   # static checks
 uv run pytest                 # unit tests: free, no Docker
 uv run pytest tests/docker    # real containers, no model calls; run the
                               # during_startup, kill_9, same_time and

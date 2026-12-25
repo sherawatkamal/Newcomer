@@ -20,6 +20,11 @@ _REFUSED = (
 )
 
 
+def runs_in_cloud(model: str, shown: dict[str, Any]) -> bool:
+    """By its name, or by what Ollama says about it."""
+    return bool(_CLOUD_NAME.search(model) or shown.get("remote_host") or shown.get("remote_model"))
+
+
 async def prepare_ollama(
     base_url: str,
     model: str,
@@ -32,7 +37,7 @@ async def prepare_ollama(
     Returns the name to use. The copy shares the model's files, so it takes no space.
     """
     root = re.sub(r"/v1/?$", "", base_url)
-    if _CLOUD_NAME.search(model):
+    if runs_in_cloud(model, {}):
         raise UserError(_REFUSED.format(model=model))
     async with httpx2.AsyncClient(base_url=root, timeout=300, trust_env=False, transport=transport) as client:
         try:
@@ -45,7 +50,7 @@ async def prepare_ollama(
                 "passes requests on to another computer"
             )
             return model
-        if await _cloud_is_on(client):
+        if await cloud_is_on(client):
             log(
                 "Ollama's cloud features are on. Newcomer refuses cloud models. To turn them off in Ollama "
                 "itself, start it with OLLAMA_NO_CLOUD=1"
@@ -53,7 +58,7 @@ async def prepare_ollama(
         shown = await client.post("/api/show", json={"model": model})
         if shown.status_code == 404:
             raise UserError(f"Ollama doesn't have the model {model}. Download it with: ollama pull {model}")
-        if shown.is_success and (shown.json().get("remote_host") or shown.json().get("remote_model")):
+        if shown.is_success and runs_in_cloud(model, shown.json()):
             raise UserError(_REFUSED.format(model=model))
         if "tools" not in shown.json().get("capabilities", ["tools"]):
             raise UserError(f"{model} can't use tools, which Newcomer needs.")
@@ -75,13 +80,14 @@ async def prepare_ollama(
     return name
 
 
-async def _cloud_is_on(client: httpx2.AsyncClient) -> bool:
-    """Only if Ollama says so. The address isn't documented, and older versions don't have it."""
+async def cloud_is_on(client: httpx2.AsyncClient) -> bool | None:
+    """None if Ollama doesn't say. The address isn't documented, and older versions don't have it."""
     try:
         answer = await client.get("/api/status")
-        return answer.is_success and answer.json()["cloud"]["disabled"] is False
+        disabled = answer.json()["cloud"]["disabled"] if answer.is_success else None
+        return not disabled if isinstance(disabled, bool) else None
     except (httpx2.HTTPError, ValueError, KeyError, TypeError):
-        return False
+        return None
 
 
 async def _ok(client: httpx2.AsyncClient, path: str, body: dict[str, Any]) -> None:

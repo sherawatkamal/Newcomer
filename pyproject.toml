@@ -1,8 +1,11 @@
 [project]
 name = "newcomer"
-version = "0.1.0"
-description = "Test whether a new user can get a project running using only its README."
+version = "0.1.0a0"
+description = "Experimental: reproduces, diagnoses and tries to repair failing projects in Docker with a local AI model, and tests READMEs."
 readme = "README.md"
+license = "Apache-2.0"
+authors = [{ name = "Kamal Sherawat" }]
+keywords = ["agent", "debugging", "docker", "ollama", "program-repair", "readme"]
 requires-python = ">=3.11"
 dependencies = [
     "httpx2>=2.18",
@@ -11,12 +14,22 @@ dependencies = [
 ]
 optional-dependencies.web = ["fastapi>=0.168", "uvicorn>=0.58"]
 classifiers = [
+  "Development Status :: 3 - Alpha",
   "Environment :: Console",
+  "Intended Audience :: Developers",
   "Operating System :: MacOS",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Software Development :: Testing",
   "Typing :: Typed",
 ]
+
+[project.urls]
+Homepage = "https://sherawatkamal.github.io/Newcomer/"
+Source = "https://github.com/sherawatkamal/Newcomer"
+Issues = "https://github.com/sherawatkamal/Newcomer/issues"
+Changelog = "https://github.com/sherawatkamal/Newcomer/blob/main/CHANGELOG.md"
 
 [project.scripts]
 newcomer = "newcomer.cli:main"
@@ -44,7 +57,7 @@ only-include = ["src/newcomer"]
 [tool.mypy]
 strict = true
 python_version = "3.11"
-files = ["src/newcomer", "tests"]
+files = ["src/newcomer", "tests", "tools"]
 mypy_path = "src"
 explicit_package_bases = true
 
