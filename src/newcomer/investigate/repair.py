@@ -37,7 +37,7 @@ from newcomer.investigate.verify import Verifier, open_verifier
 from newcomer.models.types import ContextFullError, ModelError, Provider
 from newcomer.sandbox.types import SandboxLimits
 
-ACCEPTED = ("verified", "verified_without_regression_tests")
+ACCEPTED = ("verified", "target_resolved")
 MAX_FILES_SHOWN = 4
 LINES_BEFORE = 40
 
@@ -223,6 +223,7 @@ class _Repairer(ToolLoop):
         based_on = self.handoff.worked.experiment.id if self.handoff.worked else ""
         result = await self.verifier.check(proposal, "model", based_on=based_on)
         self.attempts.append(result)
+        self._progress()
         self.ended = _settled(self.attempts, self.verifier, self.budget)
         summary = f"{result.candidate_id} was {result.verdict.replace('_', ' ')}. {result.reason}"
         if self.ended:

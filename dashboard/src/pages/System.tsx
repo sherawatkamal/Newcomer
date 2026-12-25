@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Button, Empty, Facts, Loading, Mark, PageTitle, Panel, Problem } from "../components/ui";
 import { useGet } from "../lib/api";
-import { count } from "../lib/format";
+import { count, plural } from "../lib/format";
 import type { Diagnostics, Tool } from "../lib/types";
 
 function Row({ name, tool, children }: { name: string; tool: Tool; children?: ReactNode }) {
@@ -28,6 +28,7 @@ export function ToolRows({ found }: { found: Diagnostics }) {
       <Row name="Git" tool={git} />
       <Row name="Ollama" tool={ollama}>
         {usable ? `${usable} usable ${usable === 1 ? "model" : "models"}` : "No usable model. Get one with: ollama pull qwen3.5:9b"}
+        {ollama.cloud_models > 0 && `. ${plural(ollama.cloud_models, "model")} in Ollama's cloud can't be used`}
       </Row>
     </ul>
   );

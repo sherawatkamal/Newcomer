@@ -223,7 +223,7 @@ const CHECKS: Record<Check["result"], { tone: Tone; label: string }> = {
   passed: { tone: "good", label: "passed" },
   failed: { tone: "bad", label: "failed" },
   unclear: { tone: "warn", label: "unclear" },
-  unavailable: { tone: "warn", label: "no evidence" },
+  unavailable: { tone: "warn", label: "not shown" },
 };
 const CHECK_NAMES: Record<string, string> = {
   policy: "Policy", patch: "Patch applies", setup: "Setup", environment: "Environment", target: "Failing command",
@@ -252,7 +252,7 @@ export function Checks({ checks, brief = false, show }: { checks: Check[]; brief
 }
 
 const SUITES: Record<SuiteComparison["result"], { tone: Tone; label: string }> = {
-  kept: { tone: "good", label: "Everything that passed still passes" },
+  kept: { tone: "good", label: "The tests that passed still pass" },
   regressed: { tone: "bad", label: "Something broke" },
   unclear: { tone: "warn", label: "Unclear" },
   unproven: { tone: "warn", label: "No regression seen, but the tests could not be compared one by one" },
@@ -307,16 +307,21 @@ export function TargetResolvedNote() {
   return (
     <div className="rounded-md border border-warn/60 bg-warn/10 p-4 text-sm">
       <p className="font-medium text-warn">This repair is not verified</p>
-      <p className="mt-1 text-soft">The failing command passes with this patch, but no test that passed before could show whether something else broke. The patch may be wrong. Read it before you use it.</p>
+      <p className="mt-1 text-soft">The failing command passes with this patch, but it was not shown test by test that nothing else broke. The regression results say what was compared. The patch may be wrong. Read it before you use it.</p>
     </div>
   );
+}
+
+/** The engine's own words about a record that an older rule judged. */
+export function OlderRuleNote({ text }: { text: string }) {
+  return text ? <p className="rounded-md border border-warn/60 bg-warn/10 p-4 text-sm text-soft">{text}</p> : null;
 }
 
 export function VerifiedNote() {
   return (
     <div className="flex gap-3 rounded-md border border-code/50 bg-code/10 p-4 text-sm">
       <ShieldCheck aria-hidden className="size-5 shrink-0 text-code" />
-      <p><span className="font-medium text-code">Verified from scratch.</span> <span className="text-soft">In a new container, the failure is gone and everything that passed before still passes. This says nothing about behavior that no test covers.</span></p>
+      <p><span className="font-medium text-code">Verified from scratch.</span> <span className="text-soft">In a new container, the failure is gone and the tests that passed before still pass. This says nothing about behavior that no test covers.</span></p>
     </div>
   );
 }

@@ -1,0 +1,30 @@
+diff --git a/src/listmonk_mcp/server.py b/src/listmonk_mcp/server.py
+index c939cb2f2ab96766ddc91b287f2ee5ffb505dc8b..cb4ba7e21ca0776fb7ca424cfcc812cdd85f31f7 100644
+--- a/src/listmonk_mcp/server.py
++++ b/src/listmonk_mcp/server.py
+@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
+ from typing import Any
+ 
+ import typer
+-from mcp.server import FastMCP
++from mcp.server import MCPServer
+ 
+ from .client import ListmonkAPIError, ListmonkClient, create_client
+ from .config import Config, load_config, validate_config
+@@ -49,13 +49,13 @@ async def lifespan(app: Any) -> Any:
+ 
+ 
+ # Create a basic MCP server just for decorator registration (no lifespan)
+-mcp = FastMCP("Listmonk MCP Server")
++mcp = MCPServer("Listmonk MCP Server")
+ 
+ 
+-def create_production_server() -> FastMCP:
++def create_production_server() -> MCPServer:
+     """Create the production MCP server with lifespan management."""
+     # Create a new server with the same tools but with lifespan
+-    production_server = FastMCP("Listmonk MCP Server", lifespan=lifespan)
++    production_server = MCPServer("Listmonk MCP Server", lifespan=lifespan)
+ 
+     # Copy all registered tools from the decorator server to production server
+     # Access the tool manager to copy tools properly

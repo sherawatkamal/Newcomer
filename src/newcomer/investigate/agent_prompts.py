@@ -10,7 +10,8 @@ speak against you.
 
 HOW TO WORK
 1. Read the failure below. Look at the files that matter with read_file and
-   search_files. Do not read everything.
+   search_files. Search for a name first, then read the part you need. Do not read
+   a file from one end to the other.
 2. Call propose_hypotheses with two to four different explanations. Each must name
    a specific cause and be possible to prove wrong. Include the one you find most
    likely and at least one real alternative.
@@ -65,7 +66,8 @@ _HYPOTHESIS_ID = {"type": "string", "description": 'Such as "H1".'}
 INSPECT = [
     ToolSpec(
         "read_file",
-        "Shows part of a file of the project.",
+        "Shows part of a file of the project. "
+        "You get at least the whole function or class that a short part is in.",
         {
             "type": "object",
             "properties": {
@@ -78,8 +80,20 @@ INSPECT = [
     ),
     ToolSpec(
         "search_files",
-        "Finds the lines that contain a text in all files of the project. Not a pattern: exact text.",
-        {"type": "object", "properties": {"text": _TEXT}, "required": ["text"]},
+        "Finds the lines that contain a text in all files of the project. Not a pattern: exact text. If one "
+        "function or class of that name is found, it is shown too.",
+        {
+            "type": "object",
+            "properties": {
+                "text": _TEXT,
+                "path": {
+                    "type": "string",
+                    "description": "Optional: only this file. In a lock file, search for the name of a "
+                    "package: its whole entry is shown.",
+                },
+            },
+            "required": ["text"],
+        },
     ),
     ToolSpec(
         "read_output",

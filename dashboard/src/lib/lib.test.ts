@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { eventStyle } from "../components/EventLog";
 import { verdictStatus } from "../components/Evidence";
 import { STATUS } from "../components/ui";
 import { parseDiff } from "./diff";
@@ -25,6 +26,11 @@ test("a target that was only resolved never looks verified", () => {
   expect(STATUS.target_resolved.style).not.toContain("code");
   expect(STATUS.target_resolved.label).not.toMatch(/verified/i);
   expect(STATUS.target_resolved.Icon).not.toBe(STATUS.verified.Icon);
+});
+
+test("trouble with the model server stands out from the model's normal work", () => {
+  expect(new Set(["model_replied", "model_retried", "model_failed", "run_started"].map(eventStyle)).size).toBe(4);
+  expect(eventStyle("model_requested")).toBe(eventStyle("model_replied"));
 });
 
 test("every status has its own words", () => {

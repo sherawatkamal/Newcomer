@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from newcomer.errors import UserError
 from newcomer.investigate.repair import ACCEPTED
+from newcomer.investigate.report import final_outcome
 from newcomer.investigate.schemas import Investigation, Patch, RepairState
 from newcomer.investigate.verify import patches_folder
 from newcomer.redact import safe
@@ -59,12 +60,14 @@ def is_accepted(state: RepairState) -> bool:
     return bool(state.result and state.result.verdict in ACCEPTED)
 
 
-def needs_acknowledgement(state: RepairState, patch: Patch) -> bool:
-    """Only a verified patch without anything suspicious can be taken without a warning."""
-    return patch.seems_secret or not (state.result and state.result.verdict == "verified")
+def needs_acknowledgement(found: Investigation, state: RepairState, patch: Patch) -> bool:
+    """Only a verified patch without anything suspicious can be taken without a warning. One that an older
+    rule verified isn't enough: today it would be target_resolved."""
+    verified = bool(state.result and state.result.verdict == "verified")
+    return patch.seems_secret or not verified or bool(final_outcome(found).note)
 
 
-def view_patch(state: RepairState, patch: Patch, content: bytes) -> PatchView:
+def view_patch(found: Investigation, state: RepairState, patch: Patch, content: bytes) -> PatchView:
     exact = content.decode("utf-8", "replace")
     shown = str(safe(exact))
     return PatchView(
@@ -73,5 +76,5 @@ def view_patch(state: RepairState, patch: Patch, content: bytes) -> PatchView:
         altered=shown != exact,
         sha256=patch.sha256,
         downloadable=is_accepted(state),
-        needs_acknowledgement=needs_acknowledgement(state, patch),
+        needs_acknowledgement=needs_acknowledgement(found, state, patch),
     )

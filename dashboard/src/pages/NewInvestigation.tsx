@@ -169,7 +169,7 @@ export function NewInvestigation() {
           </fieldset>
           {form.mode !== "reproduce" && (
             <div className="mt-4 max-w-md">
-              <Field label="Local model" error={errors.model} hint={system.data?.ollama.problem || "The project's files and outputs are sent only to this model on your computer."}>
+              <Field label="Local model" error={errors.model} hint={system.data?.ollama.problem || "Parts of the project's code and outputs are sent to this model server on your computer. Models that run in Ollama's cloud are not offered."}>
                 {(props) => (
                   <select {...props} className="field" value={model} onChange={(event) => change({ model: event.target.value })}>
                     {!models.length && <option value="">{system.data ? "No usable model found" : "Looking for models"}</option>}

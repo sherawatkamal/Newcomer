@@ -15,9 +15,19 @@ from typing import Any, ClassVar, Literal
 
 from newcomer.investigate.commands import Recorder
 from newcomer.investigate.experiments import MANIFESTS, Baseline
+from newcomer.investigate.regions import LOCK_FILES, is_header, lock_entries, outline, widened
 from newcomer.investigate.schemas import AgentUsage, Edit, Environment, Run
 from newcomer.investigate.store import find_output, output_names
-from newcomer.models.types import Provider, ToolCall, ToolReply, ToolSpec
+from newcomer.models.types import (
+    ContextFullError,
+    ModelError,
+    Provider,
+    Retry,
+    ToolCall,
+    ToolReply,
+    ToolSpec,
+    TransientModelError,
+)
 from newcomer.repo.frozen import FrozenRepo
 
 MAX_FILE_BYTES = 1_000_000
@@ -33,12 +43,20 @@ MAX_LISTED_ALIKE = 12
 MAX_BAD_TURNS = 4
 MAX_SAME_CALL = 2
 FEW_LINES = 40
+"""A shorter part of a file is widened to the function or class around it, or to MIN_LINES."""
+MIN_LINES = 80
+MAX_RESENT = 2
+OUTLINE_AT = 3
+"""From this part of the same file on, the reply says where its functions and classes begin."""
+MAX_PARTS_IN_A_ROW = 6
+MAX_LOCK_PARTS = 2
+MAX_OUTLINE = 30
 HISTORY_TOKENS = 12_000
 """From this size on, old replies are replaced by their summaries, and can be asked for again."""
 
 
 COUNTED = (
-    "turns", "tool_calls", "rounds", "interventions", "observations", "repeated", "files_read",
+    "turns", "retries", "tool_calls", "rounds", "interventions", "observations", "repeated", "files_read",
     "refused_calls", "input_tokens", "output_tokens", "shortened",
 )  # fmt: skip
 
@@ -46,6 +64,7 @@ COUNTED = (
 @dataclass
 class Usage:
     turns: int = 0
+    retries: int = 0
     tool_calls: int = 0
     rounds: int = 0
     interventions: int = 0
@@ -103,6 +122,9 @@ class ToolLoop:
     """The call that is being answered. Empty for what the first message shows."""
     visible: dict[str, dict[str, range]] = field(default_factory=dict)
     """Lines of each file that the model can still see, by the call that asked for them."""
+    parts_read: Counter[str] = field(default_factory=Counter)
+    """Parts of each file read since the last search or experiment."""
+    resent: Counter[str] = field(default_factory=Counter)
     ended: bool = False
 
     def _first_message(self) -> str:
@@ -110,7 +132,9 @@ class ToolLoop:
 
     async def converse(self) -> None:
         """Until a tool sets `ended`, or a limit stops it."""
-        conversation = self.provider.start(self.system, self.tools, history_tokens=HISTORY_TOKENS)
+        conversation = self.provider.start(
+            self.system, self.tools, history_tokens=HISTORY_TOKENS, on_retry=self._retrying
+        )
         message: str | list[ToolReply] = self._first_message()
         bad_turns = 0
         while not self.ended:
@@ -119,9 +143,21 @@ class ToolLoop:
             turn_number = self.usage.turns
             sent = message if isinstance(message, str) else [reply.content for reply in message]
             self.recorder.record("model_requested", agent=self.who, turn=turn_number, message=sent)
-            started = time.monotonic()
+            started, retries = time.monotonic(), self.usage.retries
             try:
                 turn = await conversation.send(message)
+            except ContextFullError:
+                raise
+            except ModelError as error:
+                self.recorder.record(
+                    "model_failed",
+                    agent=self.who,
+                    turn=turn_number,
+                    reason=str(error),
+                    transient=isinstance(error, TransientModelError),
+                    attempts=1 + self.usage.retries - retries,
+                )
+                raise
             finally:
                 seconds = time.monotonic() - started
                 self.usage.model_seconds += seconds
@@ -138,6 +174,7 @@ class ToolLoop:
                 stop=turn.stop,
                 input_tokens=turn.input_tokens,
                 output_tokens=turn.output_tokens,
+                estimated_tokens=turn.estimated_tokens,
                 shortened=turn.shortened,
                 seconds=round(seconds, 1),
             )
@@ -155,15 +192,34 @@ class ToolLoop:
             if not self.ended and bad_turns >= MAX_BAD_TURNS:
                 raise Stopped("error", f"The model made no usable tool call in {bad_turns} replies in a row.")
 
-    def _check_limits(self) -> None:
+    def _retrying(self, retry: Retry) -> None:
+        """Before a failed request is sent again. The time limit also covers the wait."""
+        self._check_limits(f" The last request failed: {retry.reason}")
+        self.usage.retries += 1
+        self.recorder.record(
+            "model_retried",
+            agent=self.who,
+            turn=self.usage.turns,
+            retry=retry.number,
+            most=retry.most,
+            reason=retry.reason,
+            status=retry.status,
+            wait_seconds=retry.wait_seconds,
+        )
+        self.log(
+            f"{self.who}: {retry.reason.rstrip()} Trying again in {retry.wait_seconds:g} s "
+            f"({retry.number} of {retry.most})"
+        )
+
+    def _check_limits(self, note: str = "") -> None:
         usage = self.usage
         for used, most, what in (
-            (usage.turns, self.max_turns, "replies of the model"),
+            (usage.turns + usage.retries, self.max_turns, "replies of the model"),
             (usage.tool_calls, self.max_tool_calls, "tool calls"),
             (usage.input_tokens + usage.output_tokens, self.max_tokens, "tokens"),
         ):
             if used >= most:
-                raise Stopped("budget_exhausted", f"All {most} {what} of the budget were used.")
+                raise Stopped("budget_exhausted", f"All {most} {what} of the budget were used.{note}")
 
     def _forget(self, calls: Sequence[str]) -> None:
         """What the model can no longer see, it may ask for again."""
@@ -242,12 +298,26 @@ class ToolLoop:
         if {"node_modules", "site-packages"} & set(path.split("/")):
             raise Refused("Installed packages aren't files of the project. Look at them with observe.")
         text = text_of(self.baseline.repo, path)
-        total = len(text.removesuffix("\n").split("\n"))
+        lines = text.removesuffix("\n").split("\n")
+        total = len(lines)
+        self._check_reading(path, arguments, total)
         wanted = min(max(1, arguments.get("first_line", 1)), total)
         end = min(max(wanted, arguments.get("last_line", total)), total)
-        seen = {n for lines in self.visible.get(path, {}).values() for n in lines}
+        seen = {n for shown_lines in self.visible.get(path, {}).values() for n in shown_lines}
         note = ""
-        # A few lines cost less than the reply that asks for them again, so they are simply sent.
+        asked = (wanted, end)
+        few = end - wanted < FEW_LINES
+        if all(n in seen for n in range(wanted, end + 1)):
+            # A few lines cost less than another reply that asks for them, so they are sent again, but
+            # not over and over.
+            self.resent[path] += few
+            if not few or self.resent[path] > MAX_RESENT:
+                after = f" What follows begins at first_line {end + 1}." if end < total else ""
+                told = f"Lines {wanted} to {end} of {path} are shown above, as they still are.{after}"
+                return told, told
+        elif few and total > MIN_LINES:
+            start, stop = widened(lines, wanted - 1, end - 1, MAX_PART, MIN_LINES)
+            wanted, end = start + 1, stop + 1
         if wanted in seen and end - wanted >= FEW_LINES:
             unseen = next((n for n in range(wanted, end + 1) if n not in seen), None)
             if unseen is None or ("last_line" not in arguments and unseen - wanted >= FEW_LINES):
@@ -255,42 +325,119 @@ class ToolLoop:
                 after = f" What follows begins at first_line {last + 1}." if last < total else ""
                 told = f"Lines {wanted} to {last} of {path} are shown above, as they still are.{after}"
                 return told, told
-            note = f" (lines {wanted} to {unseen - 1} are shown above)"
-            wanted = unseen
+            # Never less than what was asked for.
+            if unseen <= asked[0] or not few:
+                note = f" (lines {wanted} to {unseen - 1} are shown above)"
+                wanted = unseen
         if wanted not in seen:
-            end = min([n - 1 for n in seen if n > wanted] + [end])
+            stop = min([n - 1 for n in seen if n > wanted] + [end])
+            end = end if few and stop < asked[1] else stop
         shown, first, last, total = part(text, wanted, MAX_PART, end)
+        self._show(path, first, last, total)
+        heading = f"{path}, lines {first} to {last} of {total}{note}:"
+        if last == end and last + 1 in seen:
+            shown += "\n(What follows is shown above.)"
+        return (
+            f"{heading}\n{shown}{self._outline(path, lines)}",
+            f"You read {path}, lines {first} to {last}. Read it again if needed.",
+        )
+
+    def _show(self, path: str, first: int, last: int, total: int) -> None:
         self.visible.setdefault(path, {})[self.call_id] = range(first, last + 1)
         self.usage.files_read += 1
         self.recorder.record("file_inspected", path=path, first_line=first, last_line=last, lines=total)
         self.log(f"{self.who}: read {path}, lines {first} to {last} of {total}")
-        heading = f"{path}, lines {first} to {last} of {total}{note}:"
-        if last == end and last + 1 in seen:
-            shown += "\n(What follows is shown above.)"
-        return f"{heading}\n{shown}", f"You read {path}, lines {first} to {last}. Read it again if needed."
+
+    def _check_reading(self, path: str, arguments: dict[str, Any], total: int) -> None:
+        """Reading one file bit by bit costs a request for each bit, and rarely finds more."""
+        self.parts_read[path] += 1
+        if is_lock(path):
+            how = (
+                f"{path} is a generated list of {total} lines. Call search_files with the name of a package "
+                "as text and this path: you get the whole entry of that package."
+            )
+            if "first_line" not in arguments or self.parts_read[path] > MAX_LOCK_PARTS:
+                raise Refused(how)
+        elif self.parts_read[path] > MAX_PARTS_IN_A_ROW:
+            raise Refused(
+                f"You have read {MAX_PARTS_IN_A_ROW} parts of {path} in a row. Find the place with "
+                "search_files, or test what you suspect. After that you can read on."
+            )
+
+    def _outline(self, path: str, lines: Sequence[str]) -> str:
+        if self.parts_read[path] != OUTLINE_AT:
+            return ""
+        starts = outline(lines, MAX_OUTLINE)
+        return "\n\nWhere its functions and classes begin:\n" + "\n".join(starts) if starts else ""
+
+    def _progress(self) -> None:
+        self.parts_read.clear()
 
     def _search_files(self, arguments: dict[str, Any]) -> tuple[str, str]:
-        text = str(arguments["text"])
+        text, only = str(arguments["text"]), str(arguments.get("path", "")).removeprefix("./")
         if len(text) < 2:
             raise Refused("Search for at least two characters.")
-        found = []
+        if only:
+            text_of(self.baseline.repo, only)  # refuses a file that isn't there
+        found: list[str] = []
+        begins: list[tuple[str, int]] = []
+        locked: list[str] = []
         for file in self.baseline.repo.files:
+            if only and file.path != only:
+                continue
             try:
                 lines = text_of(self.baseline.repo, file.path).split("\n")
             except Refused:
                 continue
-            found += [
-                f"{file.path}:{n}: {line.strip()[:160]}" for n, line in enumerate(lines, 1) if text in line
-            ]
+            numbers = [n for n, line in enumerate(lines, 1) if text in line]
+            if numbers and is_lock(file.path):
+                if only:
+                    return self._lock_entries(file.path, lines, text)
+                locked.append(f"({len(numbers)} matches in {file.path}: give it as path to see them)")
+                continue
+            found += [f"{file.path}:{n}: {lines[n - 1].strip()[:160]}" for n in numbers]
+            begins += [(file.path, n) for n in numbers if is_header(lines[n - 1])]
         self.recorder.record("files_searched", text=text, matches=len(found))
         self.log(f"{self.who}: searched for {text!r}, {len(found)} matches")
-        more = f"\n({len(found) - MAX_MATCHES} more)" if len(found) > MAX_MATCHES else ""
+        self._progress()
+        more = [f"({len(found) - MAX_MATCHES} more)"] if len(found) > MAX_MATCHES else []
         if more:
             self.usage.shortened += 1
-        content = (
-            "\n".join(found[:MAX_MATCHES]) + more if found else f"No file of the project contains {text!r}."
-        )
-        return content, f"You searched for {text!r}: {len(found)} matches."
+        where = only or "No file of the project"
+        nothing = f"{where} {'does not contain' if only else 'contains'} {text!r}."
+        answer = [*(found[:MAX_MATCHES] or ([] if locked else [nothing])), *more, *locked]
+        if len(begins) == 1:
+            answer += self._definition(*begins[0])
+        return "\n".join(answer), f"You searched for {text!r}: {len(found)} matches."
+
+    def _definition(self, path: str, line: int) -> list[str]:
+        """The one function or class that a search found, so that it needn't be asked for."""
+        lines = text_of(self.baseline.repo, path).removesuffix("\n").split("\n")
+        start, end = widened(lines, line - 1, line - 1, MAX_PART, 1)
+        seen = {n for shown in self.visible.get(path, {}).values() for n in shown}
+        if start == end or start + 1 in seen:
+            return []
+        self._show(path, start + 1, end + 1, len(lines))
+        code = "\n".join(text[:MAX_PART] for text in lines[start : end + 1])
+        return ["", f"{path}, lines {start + 1} to {end + 1} of {len(lines)}:", code]
+
+    def _lock_entries(self, path: str, lines: Sequence[str], text: str) -> tuple[str, str]:
+        entries = lock_entries(lines, text)
+        shown: list[str] = []
+        size = 0
+        for start, end in entries:
+            entry = "\n".join(line[:MAX_LINE] for line in lines[start : end + 1])[: MAX_PART // 2]
+            size += len(entry)
+            if shown and size > MAX_PART:
+                break
+            shown.append(f"{path}, lines {start + 1} to {end + 1} of {len(lines)}:\n{entry}")
+        self.recorder.record("files_searched", text=text, matches=len(entries), path=path)
+        self.log(f"{self.who}: searched {path} for {text!r}, {len(entries)} entries")
+        self._progress()
+        if len(entries) > len(shown):
+            self.usage.shortened += 1
+            shown.append(f"({len(entries) - len(shown)} more entries only mention it)")
+        return "\n\n".join(shown), f"You searched {path} for {text!r}: {len(entries)} entries."
 
     def _read_output(self, arguments: dict[str, Any]) -> tuple[str, str]:
         asked = str(arguments["output_id"])
@@ -469,6 +616,10 @@ def list_files(paths: Sequence[str]) -> list[str]:
                 del lines[path]
             lines[left[0]] = f"{pattern} ({len(left)} files, such as {left[0]})"
     return [lines[path] for path in sorted(lines)]
+
+
+def is_lock(path: str) -> bool:
+    return LOCK_FILES.fullmatch(path.rpartition("/")[2]) is not None
 
 
 def unpacked(value: Any, kind: str) -> Any:

@@ -10,6 +10,7 @@ node_modules/
 src/newcomer/web/static/
 *.log
 .DS_Store
+/newcomer.zip
 
 # Secrets. Never commit these.
 .env

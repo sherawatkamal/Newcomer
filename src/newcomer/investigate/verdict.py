@@ -23,6 +23,7 @@ ALWAYS = (
     "Verified means that the patch meets this contract. It doesn't prove that the patch is right: tests "
     "can miss a mistake, and code can pretend to succeed. A person should read it.",
     "Each command ran once with the patch, so a test that fails only sometimes can mislead.",
+    "It ran only with the versions that are installed here. Others that the project allows may differ.",
     *LIMITS,
 )
 
@@ -188,8 +189,13 @@ def check_acceptance(before: SuiteRun, after: SuiteRun) -> Check:
     return check("passed", "It passes." if before.exit_code == 0 else "It passes now, and failed before.")
 
 
-def decide(checks: Sequence[Check], baseline: RegressionBaseline) -> tuple[Verdict, str]:
-    """The first rule that fits decides. No exit code gets a say of its own here."""
+def decide(
+    checks: Sequence[Check], baseline: RegressionBaseline, suites: Sequence[SuiteComparison] = ()
+) -> tuple[Verdict, str]:
+    """The first rule that fits decides. No exit code gets a say of its own here.
+
+    Verified needs every comparison to be complete: one that names each test doesn't make up for another
+    that can't. That is the same for all test runners."""
     # In an environment that differs for unknown reasons, neither success nor failure means much.
     for check in checks:
         if check.name == "environment" and check.result == "unclear":
@@ -206,12 +212,17 @@ def decide(checks: Sequence[Check], baseline: RegressionBaseline) -> tuple[Verdi
         gone += f", your {'check' if accepted == 1 else f'{accepted} checks'} of the behavior passed"
     unusable = [suite for suite in baseline.regression if suite.problem]
     if unusable:
-        return "verified_without_regression_tests", (
+        return "target_resolved", (
             f"{gone}, but {unusable[0].command!r} could not be used to look for regressions: "
             f"{unusable[0].problem}."
         )
-    if not any(check.name == "regression" and check.result == "passed" for check in checks):
-        return "verified_without_regression_tests", (
+    if unproven := next((suite for suite in suites if suite.result == "unproven"), None):
+        return "target_resolved", (
+            f"{gone}, but whether the rest still works was shown only in part. "
+            f"{unproven.command}: {unproven.reason}"
+        )
+    if not any(suite.result == "kept" for suite in suites):
+        return "target_resolved", (
             f"{gone}, but nothing that passed before could show whether something else broke."
         )
-    return "verified", f"{gone}, and everything that passed before still passes."
+    return "verified", f"{gone}, and every test that passed before still passes."

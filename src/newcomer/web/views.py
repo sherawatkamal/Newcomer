@@ -7,7 +7,7 @@ from typing import Any, Literal, get_args
 from pydantic import BaseModel
 
 from newcomer.investigate.repair import ACCEPTED
-from newcomer.investigate.report import DIAGNOSES, HEADLINES, VERDICTS
+from newcomer.investigate.report import DIAGNOSES, HEADLINES, VERDICTS, final_outcome
 from newcomer.investigate.report import _describe as describe
 from newcomer.investigate.schemas import (
     DiagnosisOutcome,
@@ -71,6 +71,8 @@ class Result(BaseModel):
     status: Status
     headline: str
     reason: str
+    note: str = ""
+    """That an older rule judged it. The engine decides that; nothing is judged again."""
 
 
 class AgentTokens(BaseModel):
@@ -78,6 +80,8 @@ class AgentTokens(BaseModel):
 
     agent: str
     turns: int = 0
+    retries: int = 0
+    """Requests that were sent again because the model server failed."""
     input_tokens: int = 0
     output_tokens: int = 0
     seconds: float = 0
@@ -342,13 +346,18 @@ def running_commands(events: Sequence[Event]) -> tuple[RunningCommand, ...]:
 def tokens(events: Sequence[Event]) -> tuple[AgentTokens, ...]:
     found: dict[str, AgentTokens] = {}
     for event in events:
-        if event.type == "model_replied":
-            data: dict[str, Any] = dict(event.data)
-            name = data.get("agent", "Agent")  # before there was a Repairer, it had no name
-            before = found.get(name) or AgentTokens(agent=name)
+        if event.type not in ("model_replied", "model_retried"):
+            continue
+        data: dict[str, Any] = dict(event.data)
+        name = data.get("agent", "Agent")  # before there was a Repairer, it had no name
+        before = found.get(name) or AgentTokens(agent=name)
+        if event.type == "model_retried":
+            found[name] = before.model_copy(update={"retries": before.retries + 1})
+        else:
             found[name] = AgentTokens(
                 agent=before.agent,
                 turns=before.turns + 1,
+                retries=before.retries,
                 input_tokens=before.input_tokens + data["input_tokens"],
                 output_tokens=before.output_tokens + data["output_tokens"],
                 seconds=round(before.seconds + data["seconds"], 1),
@@ -393,6 +402,7 @@ class Reader:
 
     def _summarize(self, found: Investigation, events: Sequence[Event]) -> Summary:
         asked = self.jobs.mode_of(found.id)
+        result = result_of(found, running=asked is not None)
         used = tokens(events)
         return Summary(
             id=found.id,
@@ -401,7 +411,7 @@ class Reader:
             repo=found.repo,
             command=found.contract.command if found.contract else "",
             mode=asked or _mode(events),
-            result=result_of(found, running=asked is not None),
+            result=result.model_copy(update={"note": final_outcome(found).note}),
             experiments=len(found.experiments),
             repairs=len(found.repairs),
             model=_model(events),

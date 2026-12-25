@@ -57,10 +57,16 @@ browser ── /api, server-sent events ── FastAPI (src/newcomer/web) ──
 
 | Status | Meaning |
 |---|---|
-| Verified | The verifier's verdict is `verified`: the failure is gone, and what passed before still passes |
-| Target resolved | The failing command passes, but nothing could show whether something else broke. **Not verified** |
+| Verified | The verifier's verdict is `verified`: the failure is gone, and every test that passed before still passes, compared by name |
+| Target resolved | The failing command passes, but it wasn't shown test by test that nothing else broke. **Not verified** |
 | Rejected, Inconclusive, Blocked, Budget exhausted | As the engine recorded it |
 | Not finished | No result was saved. It runs in another Newcomer, or was killed |
+
+Only pytest, `node --test` and Mocha name every test. With `unittest`, or a command that has only an exit code, the best
+result is *Target resolved*. The regression results show what was compared.
+
+Records are never judged again. One that an older version verified by numbers or an exit code stays *Verified*, is marked
+"By an older rule", and its patch must be confirmed like an unverified one.
 
 If a record says that a repair was verified but has no such verdict of the verifier, the dashboard shows
 *Inconclusive*.
@@ -72,6 +78,8 @@ If a record says that a repair was verified but has no such verdict of the verif
 - The `Host` header must be the dashboard's own, against DNS rebinding. A change needs the dashboard's own
   `Origin`. There is no CORS.
 - The pages may load nothing from other servers. FastAPI's telemetry is switched off.
+- Models that Ollama says run in its cloud are not offered, and the engine refuses them too. Newcomer can't check what
+  the model server does with what it gets.
 - Commands from the browser run only in containers. The model server can't be chosen in the browser.
 - A repository must be the root of a Git repository, with the same checks as on the command line. No
   contents of its files are sent to the browser before an investigation reads them.

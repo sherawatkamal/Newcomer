@@ -93,3 +93,13 @@ The first runs on projects that nobody tuned the tool for: one run each, everyth
 **5 of 5 failures were reproduced, 4 diagnoses were confirmed by a change, and 3 of the 4 accepted patches
 were right. None could be verified with regression evidence.** The cases, patches, reasons and
 limits are in [evaluations/stage51-real/results.md](evaluations/stage51-real/results.md).
+
+A later check found that the listmonk-mcp patch works only with version 2 of `mcp`:
+[addendum](evaluations/stage51-real/addendum-listmonk-mcp.md).
+
+# Three more (stage 5.2)
+
+The same rules, with Mocha support and less wasteful reading. **3 of 3 failures were reproduced and none was repaired.**
+Two runs had named the right cause but never confirmed it with a change. Two runs were ended by bugs in how Newcomer
+talks to the model server, which are described and not fixed yet. No wrong patch was accepted. See
+[evaluations/stage52-real/results.md](evaluations/stage52-real/results.md).

@@ -2,13 +2,13 @@ import { Check } from "lucide-react";
 import { useState } from "react";
 import { CancelButton } from "../components/CancelButton";
 import { EventLog } from "../components/EventLog";
-import { Hypotheses, Limits, Repairs, Reproduction, TargetResolvedNote, VerifiedNote } from "../components/Evidence";
+import { Hypotheses, Limits, OlderRuleNote, Repairs, Reproduction, TargetResolvedNote, VerifiedNote } from "../components/Evidence";
 import type { Shown } from "../components/OutputDialog";
 import { OutputDialog } from "../components/OutputDialog";
 import { SandboxTimeline } from "../components/SandboxTimeline";
 import { Code, Commands, Facts, LinkButton, Loading, Mark, Panel, Problem, StatusBadge } from "../components/ui";
 import { investigationUrl, useGet } from "../lib/api";
-import { clock, count, dateTime, duration, seconds } from "../lib/format";
+import { clock, count, dateTime, duration, seconds, plural } from "../lib/format";
 import { useLive } from "../lib/live";
 import type { Detail, StageName, StageState } from "../lib/types";
 
@@ -53,6 +53,7 @@ export function Investigation({ id }: { id: string }) {
         )}
         {result.status === "target_resolved" && <TargetResolvedNote />}
         {result.status === "verified" && <VerifiedNote />}
+        <OlderRuleNote text={result.note} />
         {data.running_commands.length > 0 && (
           <Panel title="Running now">
             <ul className="space-y-1.5">
@@ -81,7 +82,7 @@ export function Investigation({ id }: { id: string }) {
             <Panel title="Model usage" action={summary.model && <span className="font-mono text-xs">{summary.model}</span>}>
               {data.agents.length === 0 ? <p className="text-sm text-soft">{running && summary.mode !== "reproduce" ? "The model has not replied yet." : "No model was used."}</p> : (
                 <Facts rows={data.agents.map((one) => [one.agent === "Agent" ? "Diagnosis" : one.agent, (
-                  <span key={one.agent} className="tabular-nums">{count(one.input_tokens + one.output_tokens)} tokens<span className="block text-[13px] text-soft">{count(one.input_tokens)} read, {count(one.output_tokens)} written, {one.turns} replies, {duration(one.seconds)}</span></span>
+                  <span key={one.agent} className="tabular-nums">{count(one.input_tokens + one.output_tokens)} tokens<span className="block text-[13px] text-soft">{count(one.input_tokens)} read, {count(one.output_tokens)} written, {one.turns} replies, {one.retries > 0 && `${plural(one.retries, "retry", "retries")} after server errors, `}{duration(one.seconds)}</span></span>
                 )])} />
               )}
             </Panel>

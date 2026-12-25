@@ -1,0 +1,104 @@
+
+Cause not found within the limits. All 250000 tokens of the budget were used.
+
+  [x] Failure reproduced in 2 new containers
+  [ ] Diagnosis supported by experiments
+  [ ] Cause confirmed by a change that removed the failure
+  [ ] Repairs proposed: 0
+  [ ] Failure gone in another new container, with the saved patch
+  [ ] What worked before still works
+  [ ] Your checks of the behavior pass: 1
+
+  Command    python -c "import pyparsing as pp;
+             pp.Word(pp.alphas).create_diagram('/tmp/out.html',
+             head='<style></style>')"
+  Setup      python -m pip install -e '.[diagrams]' pytest
+  Expected   unexpected keyword argument 'head'
+  Error      TypeError: Diagram.__init__() got an unexpected keyword argument
+             'head'
+  At         pyparsing/diagram/__init__.py:182, in __call__
+  Run 1      failed, exit code 1
+  Run 2      failed, exit code 1
+  Ran on     Python 3.14.11, Debian GNU/Linux 13 (trixie), aarch64
+  Compared   same. The exit code, the errors, their messages and places are the
+             same.
+
+  Diagnosis  none
+  Agent      qwen3.5:9b: 26 replies, 0 changes in 0 rounds, 1 observations, 5
+             refused calls, 248229 tokens read and 4828 written, 354 of 375 s
+             in the model
+
+  H1         The head parameter is being passed to railroad.Diagram.__init__()
+             but railroad.Diagram doesn't accept it; head and body should be
+             extracted from kwargs before passing to to_railroad()
+             -> weakened. exp1 came out against the prediction. That speaks
+             against what was tried, not against every form of this hypothesis.
+    exp1     look: python -c "import railroad; import inspect;
+             print(inspect.signature(railroad.Diagram.__init__))" => observed,
+             prediction contradicted. The output doesn't contain 'def
+             __init__'.
+
+  H2         railroad-diagrams 4.0.2 has a different API than what pyparsing
+             expects; updating to a compatible version would fix it
+             -> proposed. No experiment has decided it.
+
+  H3         The head parameter should be handled in railroad_to_html() instead
+             of being passed through to to_railroad()
+             -> proposed. No experiment has decided it.
+
+  Limits     An observation can support a hypothesis, but never prove a cause.
+             File checks compare the container before and after. They miss a
+             file that was changed and changed back, and don't judge changes
+             outside the repo, such as in an installed test runner.
+
+  Everything recorded: newcomer investigate --show inv-20261225-124429-40301b --database ~/.newcomer/evaluations/stage52/real/real.db
+
+--- progress ---
+[newcomer] Loading qwen3.5:9b with a context window of 32768 tokens
+[newcomer] Investigation inv-20261225-124429-40301b
+[newcomer] Run 2: container newcomer-bda670d28c72 started
+[newcomer] Run 1: container newcomer-ad53d2fdfd82 started
+[newcomer] Run 2: python -m pip install -e '.[diagrams]' pytest
+[newcomer] Run 1: python -m pip install -e '.[diagrams]' pytest
+[newcomer] Run 2: python -c "import pyparsing as pp; pp.Word(pp.alphas).create_diagram('/tmp/out.html', head='<style></style>')"
+[newcomer] Run 1: python -c "import pyparsing as pp; pp.Word(pp.alphas).create_diagram('/tmp/out.html', head='<style></style>')"
+[newcomer] Run 2: failed
+[newcomer] Run 1: failed
+[newcomer] Preparing the image for the experiments
+[newcomer] prepare: python -m pip install -e '.[diagrams]' pytest
+[newcomer] control: python -c "import pyparsing as pp; pp.Word(pp.alphas).create_diagram('/tmp/out.html', head='<style></style>')"
+[newcomer] Agent: searched for 'def create_diagram', 1 matches
+[newcomer] Agent: read pyparsing/core.py, lines 2569 to 2629 of 7054
+[newcomer] Agent: read pyparsing/diagram/__init__.py, lines 145 to 225 of 760
+[newcomer] Agent: searched for 'head', 7 matches
+[newcomer] Agent: read pyparsing/diagram/__init__.py, lines 173 to 252 of 760
+[newcomer] Agent: searched for 'template', 4 matches
+[newcomer] Agent: read pyparsing/diagram/__init__.py, lines 1 to 80 of 760
+[newcomer] Agent: read pyparsing/diagram/__init__.py, lines 253 to 310 of 760
+[newcomer] Agent: read pyparsing/diagram/__init__.py, lines 311 to 400 of 760
+[newcomer] Agent: read pyparsing/diagram/__init__.py, lines 509 to 594 of 760
+[newcomer] Agent: read pyparsing/diagram/__init__.py, lines 595 to 685 of 760
+[newcomer] Agent: read pyparsing/diagram/__init__.py, lines 686 to 760 of 760
+[newcomer] Agent: searched for 'extract_into_diagram', 3 matches
+[newcomer] Agent: read pyparsing/diagram/__init__.py, lines 404 to 450 of 760
+[newcomer] Agent: searched for 'class Diagram', 0 matches
+[newcomer] Agent: observe refused. observe needs hypothesis_id. Your hypotheses: none so far.
+[newcomer] Agent: read pyparsing/diagram/__init__.py, lines 185 to 230 of 760
+[newcomer] Agent: read pyparsing/diagram/__init__.py, lines 280 to 320 of 760
+[newcomer] Agent: read pyparsing/diagram/__init__.py, lines 231 to 279 of 760
+[newcomer] Agent: searched for 'def create_diagram', 1 matches
+[newcomer] Agent: read pyparsing/core.py, lines 2569 to 2629 of 7054
+[newcomer] Agent: H1: The head parameter is being passed to railroad.Diagram.__init__() but railroad.Diagram doesn't accept it; head and body should be extracted from kwargs before passing to to_railroad()
+[newcomer] Agent: H2: railroad-diagrams 4.0.2 has a different API than what pyparsing expects; updating to a compatible version would fix it
+[newcomer] Agent: H3: The head parameter should be handled in railroad_to_html() instead of being passed through to to_railroad()
+[newcomer] Agent: observe refused. observe also needs what you expect to see: expect_contains, expect_lacks or expect_exit_code.
+[newcomer] Agent: 0 changes and 1 observations to run
+[newcomer] exp1: python -c "import railroad; import inspect; print(inspect.signature(railroad.Diagram.__init__))"
+[newcomer] exp1: observed. The output doesn't contain 'def __init__'.
+[newcomer] Agent: test_change refused. The text in old occurs 5705 times in pyparsing/core.py, and must occur exactly once. Include more of the text around it.
+[newcomer] Agent: read pyparsing/core.py, lines 2530 to 2610 of 7054
+[newcomer] Agent: test_change refused. The text in old occurs 0 times in pyparsing/core.py, and must occur exactly once. Copy it exactly from read_file, or use builds_on if an experiment put it there.
+[newcomer] Agent: read pyparsing/core.py, lines 2570 to 2650 of 7054
+[newcomer] Agent: test_change refused. The text in old occurs 0 times in pyparsing/core.py, and must occur exactly once. Copy it exactly from read_file, or use builds_on if an experiment put it there.
+[newcomer] Diagnosis: budget exhausted. All 250000 tokens of the budget were used.
+[newcomer] Repair: not started. There is no diagnosis that the experiments support.

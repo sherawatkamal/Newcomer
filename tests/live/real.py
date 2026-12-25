@@ -1,9 +1,10 @@
 """Runs `newcomer investigate --fix` with a real model on the historical failures of public projects.
 
-    uv run python -m tests.live.real run FOLDER [CASE...]     only when the user asks
-    uv run python -m tests.live.real grade FOLDER [CASE...]   no model: patches and the historical fix
+    uv run python -m tests.live.real check STAGE FOLDER [CASE...]   no model: the historical fix
+    uv run python -m tests.live.real run STAGE FOLDER [CASE...]     only when the user asks
+    uv run python -m tests.live.real grade STAGE FOLDER [CASE...]   no model: patches and the historical fix
 
-The cases, their contracts and the budgets are in docs/evaluations/stage51-real/cases.json, and are
+The cases, their contracts and the budgets are in docs/evaluations/STAGE/cases.json, and are
 written before the first run. FOLDER holds the clones and all results, and no result is replaced.
 """
 
@@ -17,7 +18,7 @@ from newcomer.investigate.schemas import Investigation
 from newcomer.investigate.store import EventStore, read_investigation
 
 HERE = Path(__file__).parents[2]
-CASES = HERE / "docs/evaluations/stage51-real"
+CASES = HERE / "docs/evaluations"
 
 
 def git(repo: Path, *args: str) -> str:
@@ -95,7 +96,7 @@ def summary(name: str, code: int, found: Investigation) -> dict[str, Any]:
     }
 
 
-def grade(folder: Path, case: dict[str, Any], wanted: dict[str, Any]) -> None:
+def grade(folder: Path, case: dict[str, Any], wanted: dict[str, Any], *, patches: bool = True) -> None:
     """With checks that no agent saw. The historical fix must pass them too, or they are wrong."""
     name, repo = case["name"], clone(folder, case)
     fix = [
@@ -107,15 +108,19 @@ def grade(folder: Path, case: dict[str, Any], wanted: dict[str, Any]) -> None:
         for path in wanted["files"]
     ]
     repairs = [{"explanation": "the historical fix", "edits": fix}]
-    result = next(x for x in map(json.loads, (folder / "results.jsonl").open()) if x["case"] == name)
-    with EventStore(folder / "real.db") as store:
-        for state in read_investigation(store, result["id"]).repairs:
-            edits = [edit.model_dump() for edit in state.candidate.proposal.edits]
-            repairs.append({"explanation": state.candidate.id, "edits": edits})
+    if patches:
+        result = next(x for x in map(json.loads, (folder / "results.jsonl").open()) if x["case"] == name)
+        with EventStore(folder / "real.db") as store:
+            for state in read_investigation(store, result["id"]).repairs:
+                edits = [edit.model_dump() for edit in state.candidate.proposal.edits]
+                repairs.append({"explanation": state.candidate.id, "edits": edits})
     plan = folder / f"{name}-grading.json"
     plan.write_text(json.dumps({"repairs": repairs}))
     args = [*options(case, [*case["accept"], *wanted["checks"]]), "--repairs", str(plan)]
-    _, found = investigate(repo, folder / "grading.db", folder / f"{name}-grading.txt", args)
+    kind = "grading" if patches else "check"
+    _, found = investigate(repo, folder / f"{kind}.db", folder / f"{name}-{kind}.txt", args)
+    if not found.repairs:
+        print(f"{name}: {found.conclusion}")
     for state in found.repairs:
         assert state.result
         print(
@@ -126,19 +131,19 @@ def grade(folder: Path, case: dict[str, Any], wanted: dict[str, Any]) -> None:
 
 
 def main() -> None:
-    what, folder, chosen = sys.argv[1], Path(sys.argv[2]), sys.argv[3:]
+    what, stage, folder, chosen = sys.argv[1], sys.argv[2], Path(sys.argv[3]), sys.argv[4:]
     folder.mkdir(parents=True, exist_ok=True)
-    cases = json.loads((CASES / "cases.json").read_text())["cases"]
-    grading = json.loads((CASES / "grading.json").read_text())
+    cases = json.loads((CASES / stage / "cases.json").read_text())["cases"]
+    grading = json.loads((CASES / stage / "grading.json").read_text())
     for case in cases:
         if chosen and case["name"] not in chosen:
             continue
         if what == "run":
             run(folder, case)
-        elif what == "grade":
-            grade(folder, case, grading[case["name"]])
+        elif what in ("grade", "check"):
+            grade(folder, case, grading[case["name"]], patches=what == "grade")
         else:
-            sys.exit(f"run or grade, not {what!r}")
+            sys.exit(f"check, run or grade, not {what!r}")
 
 
 if __name__ == "__main__":

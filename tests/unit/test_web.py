@@ -242,7 +242,7 @@ def test_only_a_root_of_a_git_repo_is_accepted(server: Dashboard, tmp_path: Path
         ({"setup": ["ok", ""]}, "setup.1"),
         ({"mode": "destroy"}, "mode"),
         ({"mode": "repair", "model": None}, "choose a model"),
-        ({"mode": "repair", "model": "missing:1b"}, "doesn't have the model"),
+        ({"mode": "repair", "model": "missing:1b"}, "not a model that Ollama runs"),
         ({"mode": "diagnose", "model": "no-tools:1b"}, "can't use tools"),
         ({"model": "$(touch x)"}, "model"),
         ({"budgets": {"max_tokens": 10**12}}, "budgets.max_tokens"),
@@ -531,6 +531,57 @@ def test_records_of_older_versions_are_shown_and_never_as_verified(server: Dashb
     assert detail["summary"]["result"]["status"] == "target_resolved" and detail["summary"]["tokens"] == 7
 
 
+def judged_by(verdict: str, level: str) -> list[tuple[str, dict[str, Any]]]:
+    """A repair whose tests were compared at this level."""
+    events = repair_events(verdict)
+    run = {"command": "python -m unittest", "execution_id": "x", "exit_code": 0, "level": level}
+    suite = {"command": run["command"], "before": run, "after": run, "result": "kept", "reason": "Same."}
+    events[-1][1]["result"]["suites"] = [suite]
+    return events
+
+
+@pytest.mark.parametrize(("level", "older"), [("tests", False), ("counts", True), ("exit_code", True)])
+def test_a_record_that_an_older_rule_verified_says_so(
+    server: Dashboard, database: Path, level: str, older: bool
+) -> None:
+    save(database, ONE, *judged_by("verified", level))
+    save_patch(database)
+    (summary,) = server.client.get("/api/investigations").json()
+    detail = server.client.get(f"/api/investigations/{ONE}").json()
+    assert summary["result"] == detail["summary"]["result"]
+    assert summary["result"]["status"] == "verified", "saved records are not judged again"
+    assert ("older rule" in summary["result"]["note"]) == older
+    download = server.client.get(f"/api/investigations/{ONE}/repairs/fix1/patch/download")
+    assert download.status_code == (409 if older else 200)
+
+
+def test_retries_of_the_model_are_in_the_log_and_counted(server: Dashboard, database: Path) -> None:
+    who = {"agent": "Repairer", "turn": 1}
+    why = "The model server answered 503: busy, token=abcdefgh12345678"
+    retry = {**who, "retry": 1, "most": 2, "reason": why, "status": 503, "wait_seconds": 2.0}
+    failed = {**who, "reason": why, "transient": True, "attempts": 3}
+    save(
+        database, ONE, ("model_requested", {**who, "message": "x"}), ("model_retried", retry),
+        ("model_retried", {**retry, "retry": 2}), ("model_failed", failed),
+    )  # fmt: skip
+    lines = []
+    for kind, _, data in server.messages(ONE):
+        if kind == "complete":
+            break
+        if kind == "record" and data["type"].startswith("model_"):
+            lines.append((data["type"], data["text"]))
+    assert [kind for kind, _ in lines] == [
+        "model_requested",
+        "model_retried",
+        "model_retried",
+        "model_failed",
+    ]
+    assert "retry 1 of 2" in lines[1][1] and "retry 2 of 2" in lines[2][1] and "503" in lines[1][1]
+    assert "after 3 attempts" in lines[3][1] and "abcdefgh" not in str(lines)
+    (agent,) = server.client.get(f"/api/investigations/{ONE}").json()["agents"]
+    assert (agent["agent"], agent["retries"], agent["turns"]) == ("Repairer", 2, 0)
+
+
 def test_stages_and_containers_come_from_the_events(database: Path) -> None:
     save(
         database, ONE,
@@ -667,19 +718,31 @@ def test_only_the_file_that_was_verified_is_handed_out(database: Path, how: str)
 # --- The computer ---
 
 
-def test_ollama_models_are_listed_without_newcomers_own_copies() -> None:
+def test_ollama_models_are_listed_without_newcomers_copies_and_cloud_models() -> None:
     def answer(request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/api/version":
             return httpx2.Response(200, json={"version": "1.2"})
         if request.url.path == "/api/tags":
-            names = ["good:9b", "chat:1b", "newcomer-good-9b-32768:latest"]
-            return httpx2.Response(200, json={"models": [{"name": name, "size": 5} for name in names]})
+            names = [
+                "good:9b",
+                "chat:1b",
+                "newcomer-good-9b-32768:latest",
+                "big:cloud",
+                "big:31b-cloud",
+                "hidden:1b",
+            ]
+            models = [{"name": name, "size": 5} for name in names]
+            models.append({"name": "listed:1b", "size": 5, "remote_host": "https://ollama.com:443"})
+            return httpx2.Response(200, json={"models": models})
         name = json.loads(request.content)["model"]
+        if name == "hidden:1b":  # only the details tell
+            return httpx2.Response(200, json={"capabilities": ["tools"], "remote_model": "hidden"})
         return httpx2.Response(200, json={"capabilities": ["tools"] if name == "good:9b" else []})
 
     found = asyncio.run(check_ollama("http://127.0.0.1:11434/v1", httpx2.MockTransport(answer)))
     assert found.available and found.version == "1.2"
     assert [(model.name, model.tools) for model in found.models] == [("good:9b", True), ("chat:1b", False)]
+    assert found.cloud_models == 4
 
 
 def test_a_server_that_is_not_ollama_is_a_problem_and_not_a_crash() -> None:

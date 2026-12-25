@@ -23,7 +23,7 @@ export function InvestigationRows({ list }: { list: Summary[] }) {
                 <Link href={`/investigations/${one.id}`} className="font-medium after:absolute after:inset-0">{one.repo || one.id}</Link>
                 <span className="block truncate font-mono text-xs text-soft">{one.command}</span>
               </td>
-              <td className="px-4 py-2.5"><StatusBadge status={one.result.status} /></td>
+              <td className="px-4 py-2.5"><StatusBadge status={one.result.status} />{one.result.note && <span title={one.result.note} className="mt-0.5 block text-xs text-warn">By an older rule</span>}</td>
               <td className="px-4 py-2.5 text-soft">{MODES[one.mode]}</td>
               <td className="px-4 py-2.5 tabular-nums text-soft">{one.experiments}</td>
               <td className="px-4 py-2.5 tabular-nums text-soft">{one.tokens ? compact(one.tokens) : "–"}</td>

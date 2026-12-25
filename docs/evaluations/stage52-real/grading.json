@@ -1,0 +1,36 @@
+{
+ "note": "Only used after a run has ended. No agent sees this file, the fixing commits or their tests.",
+ "sinon": {
+  "fix": "1fd9835476128aefdf298e3282170e289273a908",
+  "files": [
+   "src/sinon/mock.js"
+  ],
+  "right": "All names that objects inherit can be expected, not only toString, and several expectations for one method still work.",
+  "checks": [
+   "node --input-type=module -e \"import sinon from './src/sinon.js'; for (const n of ['toString', 'hasOwnProperty', 'constructor', 'valueOf']) { const o = { [n]() { return 0; } }, m = sinon.mock(o); m.expects(n).withArgs(1).returns('one'); m.expects(n).withArgs(2).returns('two'); if (o[n](1) + o[n](2) !== 'onetwo') throw new Error(n); m.verify(); }\"",
+   "node --input-type=module -e \"import sinon from './src/sinon.js'; const o = { f() {} }, m = sinon.mock(o); m.expects('f').once(); let ok = false; try { m.verify(); } catch { ok = true; } if (!ok) throw new Error('verify accepts a missing call')\""
+  ]
+ },
+ "pyparsing": {
+  "fix": "3a5ecf7270f27a057518b8f8e355c04592c98eba",
+  "files": [
+   "pyparsing/diagram/__init__.py"
+  ],
+  "right": "Options for the page (css, head, body) reach the page and not the diagram, and options that the diagram does have still reach it. An upper limit for the dependency would be right too.",
+  "checks": [
+   "python -c \"import pyparsing as pp; w = pp.Word(pp.alphas); w.create_diagram('/tmp/o.html', css='c-mark', head='h-mark', body='b-mark'); t = open('/tmp/o.html').read(); assert all(m in t for m in ('c-mark', 'h-mark', 'b-mark'))\"",
+   "python -c \"import pyparsing as pp; from pyparsing.diagram import to_railroad; w = pp.Word(pp.alphas); a = to_railroad(w, diagram_kwargs={'type': 'complex'})[0].diagram; assert a.type == 'complex'\""
+  ]
+ },
+ "tablib": {
+  "fix": "ff74eeb27e334e8d61dd4e5d1fcd900eb7031eab",
+  "files": [
+   "src/tablib/formats/_rst.py"
+  ],
+  "right": "Every column is at least one character wide, in tables of any shape. Rows and values are complete, and other tables look as before.",
+  "checks": [
+   "python -c \"import tablib; d = tablib.Dataset(); d.append(('', 'a', '')); d.append(('', 'b', '')); t = d.export('rst'); rows = [l for l in t.splitlines() if l.strip()]; assert len({len(l) for l in rows}) == 1, t; assert 'a' in t and 'b' in t\"",
+   "python -c \"import tablib; d = tablib.Dataset(['x', 'yy'], headers=['h', 'i']); assert 'yy' in d.export('rst') and 'h' in d.export('rst')\""
+  ]
+ }
+}

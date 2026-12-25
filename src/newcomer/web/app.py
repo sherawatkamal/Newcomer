@@ -95,12 +95,18 @@ def make_app(settings: Settings, access: Access) -> FastAPI:
     def read(investigation_id: str) -> Investigation:
         return read_investigation(known(investigation_id).store, investigation_id)
 
-    def patch_of(investigation_id: str, candidate_id: str) -> tuple[RepairState, Patch, bytes]:
-        found = find_candidate(read(investigation_id), candidate_id)
+    def patch_of(investigation_id: str, candidate_id: str) -> tuple[Investigation, RepairState, Patch, bytes]:
+        investigation = read(investigation_id)
+        found = find_candidate(investigation, candidate_id)
         if not found:
             raise HTTPException(404, "There is no such patch.")
         state, patch = found
-        return state, patch, read_patch(settings.database, investigation_id, candidate_id, patch)
+        return (
+            investigation,
+            state,
+            patch,
+            read_patch(settings.database, investigation_id, candidate_id, patch),
+        )
 
     @app.get("/open", include_in_schema=False)
     async def open_page(token: str = "") -> Response:
@@ -128,7 +134,7 @@ def make_app(settings: Settings, access: Access) -> FastAPI:
                 raise HTTPException(422, server.problem)
             model = next((one for one in server.models if one.name == asked.model), None)
             if model is None:
-                raise HTTPException(422, f"Ollama doesn't have the model {asked.model}.")
+                raise HTTPException(422, f"{asked.model} is not a model that Ollama runs on this computer.")
             if model.tools is False:
                 raise HTTPException(422, f"{asked.model} can't use tools, which Newcomer needs.")
         return jobs.start(asked)
@@ -170,10 +176,10 @@ def make_app(settings: Settings, access: Access) -> FastAPI:
         investigation_id: str, candidate_id: str, acknowledged: bool = False
     ) -> Response:
         """Only what the verifier accepted, byte for byte. Nothing here ever applies a patch."""
-        state, patch, content = patch_of(investigation_id, candidate_id)
+        found, state, patch, content = patch_of(investigation_id, candidate_id)
         if not is_accepted(state):
             raise HTTPException(403, "The verifier did not accept this patch.")
-        if needs_acknowledgement(state, patch) and not acknowledged:
+        if needs_acknowledgement(found, state, patch) and not acknowledged:
             raise HTTPException(409, "This patch needs your review. Confirm that you know its limits.")
         return Response(
             content,

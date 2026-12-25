@@ -8,7 +8,7 @@ export type Mode = "reproduce" | "diagnose" | "repair";
 export type StageState = "done" | "active" | "waiting" | "not_reached" | "not_requested";
 export type StageName = "reproduce" | "diagnose" | "repair" | "verify";
 
-export interface Result { status: Status; headline: string; reason: string }
+export interface Result { status: Status; headline: string; reason: string; note: string }
 
 export interface Summary {
   id: string; created_at: string; last_event_at: string; repo: string; command: string; mode: Mode;
@@ -82,7 +82,7 @@ export interface HypothesisState {
 export interface SuiteRun {
   command: string; execution_id: string; exit_code: number | null; level: "tests" | "counts" | "exit_code";
   counts: { passed: number; failed: number; skipped: number; could_not_run: number };
-  tests: { name: string; outcome: string }[]; problem: string;
+  tests: { name: string; outcome: string }[]; problem: string; names_missing: string;
 }
 export interface SuiteComparison {
   command: string; before: SuiteRun; after: SuiteRun; result: "kept" | "regressed" | "unclear" | "nothing_to_keep" | "unproven";
@@ -114,7 +114,7 @@ export interface Contract {
 export interface Detail {
   summary: Summary;
   stages: { name: StageName; state: StageState }[];
-  agents: { agent: string; turns: number; input_tokens: number; output_tokens: number; seconds: number }[];
+  agents: { agent: string; turns: number; retries: number; input_tokens: number; output_tokens: number; seconds: number }[];
   sandboxes: Sandbox[];
   containers_at_once: number | null;
   running_commands: { execution_id: string; command: string; since: string }[];
@@ -147,7 +147,7 @@ export interface Diagnostics {
   newcomer: string; python: string; system: string; database: string;
   docker: Tool & { memory_mb: number | null; image_ready: boolean };
   git: Tool;
-  ollama: Tool & { url: string; models: Model[] };
+  ollama: Tool & { url: string; models: Model[]; cloud_models: number };
 }
 
 export interface RepositoryReport {

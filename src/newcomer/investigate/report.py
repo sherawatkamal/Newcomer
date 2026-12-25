@@ -12,8 +12,10 @@ from newcomer.investigate.schemas import (
     DiagnosisOutcome,
     Event,
     ExperimentState,
+    FinalOutcome,
     HypothesisState,
     Investigation,
+    Listed,
     Observe,
     Outcome,
     RepairEnd,
@@ -22,7 +24,7 @@ from newcomer.investigate.schemas import (
     Verdict,
     VerificationResult,
 )
-from newcomer.investigate.store import EventStore
+from newcomer.investigate.store import EventStore, read_investigation
 from newcomer.redact import safe
 
 HEADLINES: dict[Outcome, str] = {
@@ -51,7 +53,7 @@ EXIT_CODES: dict[Outcome, int] = {
 }
 VERDICTS: dict[Verdict, tuple[str, int]] = {
     "verified": ("Repair verified", 0),
-    "verified_without_regression_tests": (
+    "target_resolved": (
         "The failing command passes with this patch, but the patch may still be wrong: review it",
         3,
     ),
@@ -72,6 +74,10 @@ DIAGNOSES: dict[DiagnosisOutcome, tuple[str, int]] = {
 }
 REPAIR_CODES: dict[RepairEnd, int] = {"cancelled": 130, "error": 2}
 """Without an accepted patch, if a model looked for one. Everything else is 1: the failure is still there."""
+OLDER_RULE = (
+    "Note: this was judged by an older rule. Its tests were compared only by number or by exit code, which "
+    "today gives target resolved, not verified."
+)
 MAX_TESTS = 5
 MAX_PATCH_LINES = 60
 
@@ -101,24 +107,98 @@ def _best(investigation: Investigation) -> VerificationResult | None:
     return min(results, key=lambda result: list(VERDICTS).index(result.verdict), default=None)
 
 
+def final_outcome(investigation: Investigation) -> FinalOutcome:
+    """What the headline, the exit code and the JSON all say."""
+    conclusion, diagnosis = investigation.conclusion, investigation.diagnosis
+    if not conclusion:
+        return FinalOutcome(
+            result="unfinished",
+            verified=False,
+            needs_review=False,
+            headline="Not finished: it is still running, or it was killed.",
+            reason="",
+            exit_code=None,
+        )
+    result: str = conclusion.outcome
+    headline, reason = HEADLINES[conclusion.outcome], conclusion.reason
+    accepted = note = ""
+    if diagnosis and conclusion.outcome == "reproduced":
+        result, headline, reason = diagnosis.outcome, DIAGNOSES[diagnosis.outcome][0], diagnosis.reason
+    if _no_repair(investigation):
+        assert investigation.repair_outcome
+        result, reason = investigation.repair_outcome.outcome, investigation.repair_outcome.reason
+        headline = "Cause found, but no repair was verified"
+    elif best := _best(investigation):
+        which = f" ({best.candidate_id})" if len(investigation.repairs) > 1 else ""
+        result, headline, reason = best.verdict, f"{VERDICTS[best.verdict][0]}{which}", best.reason
+        accepted = best.candidate_id if best.verdict in ("verified", "target_resolved") else ""
+        note = OLDER_RULE if best.verdict == "verified" and not _by_todays_rule(best) else ""
+    return FinalOutcome(
+        result=result,
+        verified=result == "verified",
+        needs_review=result == "target_resolved",
+        headline=headline,
+        reason=reason,
+        exit_code=exit_code(investigation),
+        candidate_id=accepted,
+        note=note,
+    )
+
+
+def _by_todays_rule(result: VerificationResult) -> bool:
+    """Whether tests were compared by name. What is saved stays as it was judged."""
+    return all(
+        "tests" == suite.before.level == suite.after.level
+        for suite in result.suites
+        if suite.result == "kept" or suite.before.level == "exit_code"
+    )
+
+
+def _in_part(investigation: Investigation) -> bool:
+    """Whether the accepted repair has evidence that the rest still works, but not all of it."""
+    best = _best(investigation)
+    return bool(best and any(suite.result in ("kept", "unproven") for suite in best.suites))
+
+
+def history(store: EventStore) -> list[Listed]:
+    """All saved investigations, the newest first."""
+    listed = []
+    for name in store.ids():
+        one = read_investigation(store, name)
+        ended = final_outcome(one)
+        listed.append(
+            Listed(
+                id=one.id,
+                created_at=one.created_at,
+                repo=one.repo,
+                command=one.contract.command if one.contract else "",
+                result=ended.result,
+                verified=ended.verified,
+            )
+        )
+    return listed
+
+
+def render_history(listed: list[Listed]) -> str:
+    if not listed:
+        return "No investigations are saved here.\n"
+    lines = [
+        f"{one.id}  {one.result.replace('_', ' '):<24}{one.repo}: {textwrap.shorten(one.command, 60)}"
+        for one in listed
+    ]
+    return "\n".join([*lines, ""])
+
+
 def render_terminal(
     investigation: Investigation, width: int = 80, *, options: str = "", patches: Path | None = None
 ) -> str:
     """`patches` is the folder with the saved patches."""
-    conclusion = investigation.conclusion
-    title = "Not finished: it is still running, or it was killed."
-    if conclusion:
-        title = f"{HEADLINES[conclusion.outcome]}. {conclusion.reason}"
-    diagnosis = investigation.diagnosis
-    if diagnosis and conclusion and conclusion.outcome == "reproduced":
-        title = f"{DIAGNOSES[diagnosis.outcome][0]}. {diagnosis.reason}"
-    if _no_repair(investigation):
-        assert investigation.repair_outcome
-        title = f"Cause found, but no repair was verified. {investigation.repair_outcome.reason}"
-    elif best := _best(investigation):
-        which = f" ({best.candidate_id})" if len(investigation.repairs) > 1 else ""
-        title = f"{VERDICTS[best.verdict][0]}{which}. {best.reason}"
+    conclusion, diagnosis = investigation.conclusion, investigation.diagnosis
+    ended = final_outcome(investigation)
+    title = f"{ended.headline}. {ended.reason}" if ended.reason else ended.headline
     lines = ["", *textwrap.wrap(title, max(40, width - 1)), ""]
+    if ended.note:
+        lines += [*textwrap.wrap(ended.note, max(40, width - 1)), ""]
     if investigation.repair_outcome:
         lines += [*_stages(investigation, width), ""]
 
@@ -178,7 +258,7 @@ def render_terminal(
         hypothesis = state.hypothesis
         lines.append("")
         add(hypothesis.id, hypothesis.statement)
-        add("", f"-> {_status(investigation, state)}. {state.reason or 'No experiment has decided it.'}")
+        add("", f"-> {state.status.replace('_', ' ')}. {state.reason or 'No experiment has decided it.'}")
         if state.abandoned:
             add("", f"given up: {state.abandoned}")
         for tried in investigation.experiments:
@@ -249,7 +329,10 @@ def _stages(investigation: Investigation, width: int) -> Iterator[str]:
     proposed = len(investigation.repairs)
     resolved = ended.outcome in ("verified", "target_resolved")
     verified = ended.outcome == "verified"
-    unknown = " (nothing that passed before could show it)" if resolved and not verified else ""
+    unknown = ""
+    if resolved and not verified:
+        partly = "shown only in part: see Before/now below"
+        unknown = f" ({partly if _in_part(investigation) else 'nothing that passed before could show it'})"
     contract = investigation.contract
     checks = len(contract.acceptance) if contract else 0
     supported = bool(diagnosis and diagnosis.outcome in ("intervention_validated", "evidence_supported"))
@@ -269,17 +352,6 @@ def _stages(investigation: Investigation, width: int) -> Iterator[str]:
     ):
         mark = f"  [{'x' if reached else ' '}] "
         yield from textwrap.wrap(what, max(40, width - 1), initial_indent=mark, subsequent_indent=" " * 6)
-
-
-def _status(investigation: Investigation, state: HypothesisState) -> str:
-    """Investigations saved before target_resolved existed call that repair_verified too."""
-    verified = any(
-        one.result and one.result.verdict == "verified"
-        for one in investigation.repairs
-        if one.candidate.proposal.hypothesis_id == state.hypothesis.id
-    )
-    status = "target_resolved" if state.status == "repair_verified" and not verified else state.status
-    return status.replace("_", " ")
 
 
 def _was_validated(investigation: Investigation, state: HypothesisState) -> bool:
@@ -312,8 +384,9 @@ def _review(investigation: Investigation) -> str:
     checks = bool(contract and contract.acceptance)
     more = "" if checks else " To have the behavior that you expect checked as well, use --accept."
     if ended and ended.outcome == "target_resolved":
+        shown = "only part of the evidence shows" if _in_part(investigation) else "nothing showed"
         return (
-            "NEEDS YOUR REVIEW. The failing command passes, but nothing showed that the rest still works. "
+            f"NEEDS YOUR REVIEW. The failing command passes, but {shown} that the rest still works. "
             f"The patch may make the program do the wrong thing without an error.{more}"
         )
     return f"Please review it: tests can miss a mistake.{more}"
@@ -325,10 +398,11 @@ def _usage(usage: AgentUsage) -> str:
         rounds = (
             f"{usage.interventions} changes in {usage.rounds} rounds, {usage.observations} observations, "
         )
+    retries = f"{usage.retries} retries after server errors, " if usage.retries else ""
     return (
         f"{usage.model.get('model', 'unknown model')}: {usage.turns} replies, {rounds}"
-        f"{usage.refused_calls} refused calls, {usage.input_tokens} tokens read and {usage.output_tokens} "
-        f"written, {usage.model_seconds:.0f} of {usage.seconds:.0f} s in the model"
+        f"{retries}{usage.refused_calls} refused calls, {usage.input_tokens} tokens read and "
+        f"{usage.output_tokens} written, {usage.model_seconds:.0f} of {usage.seconds:.0f} s in the model"
     )
 
 
@@ -343,7 +417,7 @@ def _repair(state: RepairState, patches: Path | None) -> Iterator[tuple[str, str
         yield "", "-> unfinished"
         return
     yield "", f"-> {result.verdict.replace('_', ' ')}. {result.reason}"
-    marks = {"passed": "ok", "failed": "FAILED", "unclear": "unclear", "unavailable": "none"}
+    marks = {"passed": "ok", "failed": "FAILED", "unclear": "unclear", "unavailable": "not shown"}
     for check in result.checks:
         label = {"environment": "versions", "regression": "tests", "acceptance": "behavior"}.get(
             check.name, check.name
@@ -428,6 +502,10 @@ def _describe(event: Event) -> str:
             return f"{outcome}. {reason}"
         case "model_requested", {"turn": turn}:
             return f"reply {turn}"
+        case "model_retried", {"turn": turn, "retry": number, "most": most, "reason": reason}:
+            return f"reply {turn}, retry {number} of {most}: {reason}"
+        case "model_failed", {"turn": turn, "attempts": attempts, "reason": reason}:
+            return f"reply {turn}, after {attempts} attempts: {reason}"
         case "model_replied", {"turn": turn, "calls": calls, "seconds": seconds}:
             names = [str(c["name"]) for c in calls if isinstance(c, dict)] if isinstance(calls, list) else []
             return f"reply {turn}: {', '.join(names) or 'no tool call'}, {seconds} s"
@@ -485,8 +563,9 @@ def _describe(event: Event) -> str:
     return run + str(next((data[key] for key in keys if key in data), ""))
 
 
-def to_json(store: EventStore, investigation: Investigation) -> str:
-    """Everything, for other programs: the records, the events, and all saved outputs."""
+def to_json(store: EventStore, investigation: Investigation, patches: Path | None = None) -> str:
+    """Everything, for other programs: the outcome, the records, the events, the patches as text, and all
+    saved outputs. The patches are redacted here. The files themselves are not."""
     outputs = {
         name: store.output(investigation.id, name)
         for event in store.events(investigation.id)
@@ -497,8 +576,14 @@ def to_json(store: EventStore, investigation: Investigation) -> str:
     return json.dumps(
         {
             "schema_version": 1,
+            "outcome": final_outcome(investigation).model_dump(mode="json"),
             "investigation": investigation.model_dump(mode="json"),
             "events": [event.model_dump(mode="json") for event in store.events(investigation.id)],
+            "patches": {
+                state.candidate.id: str(safe((patches / state.patch.file).read_text("utf-8", "replace")))
+                for state in investigation.repairs
+                if patches and state.patch and (patches / state.patch.file).is_file()
+            },
             "outputs": outputs,
         },
         indent=2,

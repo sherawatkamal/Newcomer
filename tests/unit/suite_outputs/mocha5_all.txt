@@ -1,0 +1,74 @@
+
+> sample@1.0.0 test
+> mocha
+
+
+
+  ✓ at the root
+  Stock
+    ✓ counts
+    ✓ is slow (95ms)
+    1) fails: with a colon
+    - is not written yet
+    - skips itself
+    ✓ has a twin
+    ✓ has a twin
+plain text
+  1 item
+    indented text
+    ✓ prints
+    deeper
+      ✓ counts
+      2) fails too
+    last
+      ✓ needs 2) things
+
+  Hooks
+    before each
+      3) "before each" hook for "never runs"
+    after
+      ✓ works
+
+
+  9 passing (99ms)
+  2 pending
+  3 failing
+
+  1) Stock
+       fails: with a colon:
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   a: 1
+-   a: 2
+  }
+
+      + expected - actual
+
+       {
+      -  "a": 1
+      +  "a": 2
+       }
+      
+      at Context.<anonymous> (test/a.test.js:6:44)
+      at process.processImmediate (node:internal/timers:574:21)
+
+  2) Stock
+       deeper
+         fails too:
+     Error: no
+more
+  lines
+      at Context.<anonymous> (test/a.test.js:14:35)
+      at process.processImmediate (node:internal/timers:574:21)
+
+  3) Hooks
+       before each
+         "before each" hook for "never runs":
+     Error: no database
+      at Context.<anonymous> (test/b.test.js:3:30)
+      at process.processImmediate (node:internal/timers:574:21)
+
+

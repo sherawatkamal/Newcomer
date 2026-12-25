@@ -103,11 +103,13 @@ async def reproduce(
     agent: Provider | None = None,
     agent_budget: AgentBudget | None = None,
     repair_budget: RepairBudget | None = None,
+    investigation_id: str | None = None,
 ) -> Investigation:
     """After the failure was reproduced, runs the plan's experiments and then verifies the repairs.
     With `agent`, that model investigates instead of following a plan. With `repair_budget` as well,
     it then looks for a repair.
-    If it wasn't, there is nothing to compare them with, so neither happens."""
+    If it wasn't, there is nothing to compare them with, so neither happens.
+    A caller that wants to follow the events chooses the id with new_id()."""
     known = {hypothesis.id for hypothesis in plan.hypotheses} if plan else set()
     for given_repair in repairs.repairs if repairs else ():
         if given_repair.hypothesis_id and given_repair.hypothesis_id not in known:
@@ -132,7 +134,9 @@ async def reproduce(
         slots = await open_slots(limits, RUNS)
         image_id = await docker_ok("image", "inspect", "--format", "{{.Id}}", image)
 
-        work = _Reproduction(repo, profile, contract, image_id, store, slots, log)
+        work = _Reproduction(
+            repo, profile, contract, image_id, store, slots, log, investigation_id or new_id()
+        )
         log(f"Investigation {work.id}")
         work.record(
             "investigation_started",
@@ -212,8 +216,9 @@ class _Reproduction:
         store: EventStore,
         slots: SandboxSlots,
         log: Callable[[str], None],
+        investigation_id: str,
     ) -> None:
-        self.id = new_id()
+        self.id = investigation_id
         self.repo, self.profile, self.contract, self.image_id = repo, profile, contract, image_id
         self.recorder = Recorder(store, self.id)
         self.record = self.recorder.record

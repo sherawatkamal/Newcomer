@@ -12,6 +12,13 @@ from newcomer.errors import UserError
 # against quoting a README word for word.
 _SETTINGS = {"temperature": 0.2, "presence_penalty": 0}
 
+_CLOUD_NAME = re.compile(r":(?:[^/:]*-)?cloud\s*$", re.IGNORECASE)
+"""How Ollama names them: gemma4:cloud, or gemma4:31b-cloud."""
+_REFUSED = (
+    "{model} runs in Ollama's cloud, so the project's code would leave this computer. Newcomer only uses "
+    "models that run here."
+)
+
 
 async def prepare_ollama(
     base_url: str,
@@ -25,17 +32,29 @@ async def prepare_ollama(
     Returns the name to use. The copy shares the model's files, so it takes no space.
     """
     root = re.sub(r"/v1/?$", "", base_url)
+    if _CLOUD_NAME.search(model):
+        raise UserError(_REFUSED.format(model=model))
     async with httpx2.AsyncClient(base_url=root, timeout=300, trust_env=False, transport=transport) as client:
         try:
             version = await client.get("/api/version")
         except httpx2.HTTPError:
             raise UserError(f"Ollama isn't running at {root}. Start it with: ollama serve") from None
         if version.is_error:
-            log(f"{root} is not Ollama, so its context window can't be checked")
+            log(
+                f"{root} is not Ollama, so its context window can't be checked, and neither can whether it "
+                "passes requests on to another computer"
+            )
             return model
+        if await _cloud_is_on(client):
+            log(
+                "Ollama's cloud features are on. Newcomer refuses cloud models. To turn them off in Ollama "
+                "itself, start it with OLLAMA_NO_CLOUD=1"
+            )
         shown = await client.post("/api/show", json={"model": model})
         if shown.status_code == 404:
             raise UserError(f"Ollama doesn't have the model {model}. Download it with: ollama pull {model}")
+        if shown.is_success and (shown.json().get("remote_host") or shown.json().get("remote_model")):
+            raise UserError(_REFUSED.format(model=model))
         if "tools" not in shown.json().get("capabilities", ["tools"]):
             raise UserError(f"{model} can't use tools, which Newcomer needs.")
 
@@ -54,6 +73,15 @@ async def prepare_ollama(
                 f"Ollama loaded {model} with {actual} tokens of context instead of {context_tokens}."
             )
     return name
+
+
+async def _cloud_is_on(client: httpx2.AsyncClient) -> bool:
+    """Only if Ollama says so. The address isn't documented, and older versions don't have it."""
+    try:
+        answer = await client.get("/api/status")
+        return answer.is_success and answer.json()["cloud"]["disabled"] is False
+    except (httpx2.HTTPError, ValueError, KeyError, TypeError):
+        return False
 
 
 async def _ok(client: httpx2.AsyncClient, path: str, body: dict[str, Any]) -> None:

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { DiffView } from "../components/DiffView";
-import { Checks, Executions, Limits, RepairStatus, Suites, TargetResolvedNote, verdictStatus, VerifiedNote } from "../components/Evidence";
+import { Checks, Executions, Limits, OlderRuleNote, RepairStatus, Suites, TargetResolvedNote, verdictStatus, VerifiedNote } from "../components/Evidence";
 import type { Shown } from "../components/OutputDialog";
 import { OutputDialog } from "../components/OutputDialog";
 import { Bullets, Button, Code, Facts, Loading, Mark, PageTitle, Panel, Problem } from "../components/ui";
@@ -26,7 +26,7 @@ export function Repair({ id, candidate }: { id: string; candidate: string }) {
       <PageTitle title={<span className="flex flex-wrap items-center gap-3">Repair {candidate} <RepairStatus state={state} running={data.summary.result.status === "running"} /></span>} intro={explanation} />
       <div className="space-y-5">
         {result && verdictStatus(result.verdict) === "target_resolved" && <TargetResolvedNote />}
-        {result?.verdict === "verified" && <VerifiedNote />}
+        {result?.verdict === "verified" && <><VerifiedNote /><OlderRuleNote text={data.summary.result.note} /></>}
         <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_25rem]">
           <div className="min-w-0 space-y-5">
             <Panel title="Patch" flush action={state.patch && `${plural(state.patch.lines, "line")} in ${plural(state.patch.files.length, "file")}`}>

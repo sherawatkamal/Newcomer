@@ -8,8 +8,8 @@ import { Link } from "../lib/router";
 import type { Status } from "../lib/types";
 
 export const STATUS: Record<Status, { label: string; style: string; Icon: LucideIcon; means: string }> = {
-  verified: { label: "Verified", style: "text-code border-code/60 bg-code/15", Icon: ShieldCheck, means: "The failure is gone, and what worked before still works." },
-  target_resolved: { label: "Target resolved", style: "text-warn border-warn/60 bg-warn/10", Icon: CircleAlert, means: "The failing command passes, but nothing shows whether the rest still works. Not verified." },
+  verified: { label: "Verified", style: "text-code border-code/60 bg-code/15", Icon: ShieldCheck, means: "The failure is gone, and the tests that passed before still pass." },
+  target_resolved: { label: "Target resolved", style: "text-warn border-warn/60 bg-warn/10", Icon: CircleAlert, means: "The failing command passes, but it was not shown test by test that nothing else broke. Not verified." },
   rejected: { label: "Rejected", style: "text-fail border-fail/50 bg-fail/10", Icon: ShieldX, means: "The verifier turned the repair down." },
   cause_found: { label: "Cause found", style: "text-model border-model/50 bg-model/10", Icon: Lightbulb, means: "A change that the explanation calls for removed the failure." },
   likely_cause: { label: "Likely cause", style: "text-model border-model/40 border-dashed", Icon: Lightbulb, means: "Observations support an explanation, but no change confirms it." },

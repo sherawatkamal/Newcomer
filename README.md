@@ -134,10 +134,14 @@ described under "Verify a repair". If one is rejected, the model sees why and tr
 
 The report shows how far it got: reproduced, cause supported, cause confirmed by a change, repair
 proposed, failure gone, and what worked before still works. Only if all of that holds is it "Repair
-verified", with exit code 0. Without tests that passed before, the exit code is 3, and **the patch
+verified", with exit code 0. If the last point can't be shown test by test, the exit code is 3, and **the patch
 may still be wrong**: your command passes, but the program may now do the wrong thing without an
 error. In our own evaluations, three of ten accepted patches were like that. If no repair is accepted,
 you still get the diagnosis, with exit code 1.
+
+**Expect it to fail often.** With the small local model, single runs on eight failures of public projects gave three
+right patches, one wrong one and four without a patch. None was "Repair verified". See the
+[evaluations](docs/investigate-evaluation.md), and [three example runs](docs/demos/README.md).
 
 ### Say what the program should do
 
@@ -218,19 +222,24 @@ that must succeed whatever it did before. Your own files are never changed: `git
 
 | Verdict | Exit code | |
 |---|---|---|
-| `verified` | 0 | The failure is gone, and what passed before still passes |
-| `verified_without_regression_tests` | 3 | The failure is gone, but no test could show if something else broke. Needs your review |
+| `verified` | 0 | The failure is gone, and every test that passed before still passes, compared by name |
+| `target_resolved` | 3 | The failure is gone, but it wasn't shown test by test that nothing else broke. Needs your review |
 | `rejected` | 1 | It still fails, breaks something, fails an `--accept` check, or touches tests, their settings or CI files |
 | `inconclusive` | 5 | Not enough evidence |
 | `error` | 2 | The check itself failed |
 
-Tests are compared by name for pytest and `node --test`, by number for `unittest`, and by exit
-code for anything else. "Verified" doesn't mean proven correct: tests can miss mistakes, so read
-the patch. It is saved unchanged in `~/.newcomer/patches/`, and you get a warning if it seems to
-contain a secret.
+**`verified` needs the name and result of every test, from every test command.** Newcomer can read them for pytest,
+`node --test` and Mocha. For `unittest` it gets only numbers, and for other programs, such as Jest or a
+linter, only an exit code. That is enough to reject a repair that breaks something, but not to call it
+verified, so the result is at most `target_resolved`. The same holds if names are missing or the output
+was cut. The report shows what was compared.
+
+"Verified" doesn't mean proven correct: tests can miss mistakes, so read the patch. It is saved unchanged
+in `~/.newcomer/patches/`, and you get a warning if it seems to contain a secret.
 
 The results and the output of the commands are saved on your computer, in
-`~/.newcomer/investigations.db`. `--show` with an investigation's ID shows one again.
+`~/.newcomer/investigations.db`. `--list` lists them, and `--show` with an investigation's ID shows one
+again. Other programs can use both with `--json`: see [the interfaces](docs/investigate-interfaces.md).
 
 ### Use the dashboard
 
@@ -241,7 +250,8 @@ To start, watch and read investigations in a browser:
 uv run --extra web newcomer serve
 ```
 
-It runs only on your computer, and only the link that it prints gives access. See [the dashboard's
+It runs only on your computer, and only the link that it prints gives access. It uses the same verdicts as above, and never
+applies a patch. While it runs an investigation, `newcomer investigate` can't start another. See [the dashboard's
 documentation](docs/dashboard.md).
 
 ## Safety
@@ -255,5 +265,9 @@ Code in the repo could use that to send data out. It can't reach your computer's
 own services or your local network. Containers are not a perfect boundary, so
 don't run code you believe is hostile.
 
-The README and the output of the project's commands are sent to the model. Only
-models on your own computer are supported so far, so they stay there.
+The README, the output of the project's commands and, with `investigate`, parts of the
+code are sent to the model. Newcomer only talks to a model server on your own computer, and refuses
+models that Ollama says run in its cloud. It can't check what that server does after that. To turn
+off [Ollama's cloud features](https://docs.ollama.com/faq#how-do-i-disable-ollama-cloud-features) altogether,
+start Ollama with `OLLAMA_NO_CLOUD=1`, or put `{"disable_ollama_cloud": true}` in
+`~/.ollama/server.json`, and restart it.

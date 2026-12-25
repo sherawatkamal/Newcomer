@@ -55,11 +55,17 @@ the other was `inconclusive`. Steps 5 and 6 are paused in favor of `investigate`
 
 Stages 0 to 8 are in the plan. Stages 0 (foundations), 1 (reproduce), 2 (experiments) and
 3 (verify) are done, and call no model. Stage 4 (the Diagnostic Agent) is done. Stage 5 (the Repairer)
-is done. Stage 5.1 (reliability) is built and waits for review: on five public projects, 3 of 4
-accepted patches were right and none was `verified` (`docs/evaluations/stage51-real/results.md`).
+is done. Stage 5.1 (reliability) is done: on five public projects, 3 of 4 accepted patches were right and
+none was `verified` (`docs/evaluations/stage51-real/results.md`). Stage 5.2 (Mocha, reading, demos,
+interfaces) is done: 0 of 3 new projects repaired (`docs/evaluations/stage52-real/results.md`). Stage 5.3 (stabilization) fixed
+its two bugs and made the rule for `verified` the same for all test runners. **The core feature scope is frozen
+since then:** fix defects, but don't extend the engine or tune prompts.
 
 - `newcomer investigate <path> --command "..."` runs the contract in two new containers.
-  `--show ID` shows a saved investigation, and `--json` all of it.
+  `--show ID` shows a saved investigation, `--list` all of them, and `--json` works with both.
+- Other programs rely on `docs/investigate-interfaces.md`. Keep what it names stable, and update it with the code.
+- `final_outcome()` in `report.py` is the one place that says how an investigation ended. Never show
+  `target_resolved` as verified. `store.py` translates the old name of that verdict when it reads.
 - Events and outputs go to `~/.newcomer/investigations.db`. `EventStore` redacts
   everything itself, and fingerprints are made from the saved text.
 - Its sample repos are in `fixtures-investigate/`, with the answers in
@@ -88,10 +94,19 @@ accepted patches were right and none was `verified` (`docs/evaluations/stage51-r
 - `--accept` commands are checks of the behavior: in the frozen contract, must pass with a patch whatever
   they did before, shown to an agent only after one rejected a patch. A file that only they name is protected.
 - An observation with `builds_on` sees those changes. Without it, it sees the original project.
-- Known gaps: Mocha's tests can't be read one by one (`suites.py`), and the agent can spend all its tokens
-  reading a file in small steps.
-- `tests/live/real.py` runs the cases of `docs/evaluations/stage51-real/cases.json` and grades them later with
-  `grading.json`, which no agent may see.
+- Mocha's tests count by name only if its indentation, totals and list of failures agree. Otherwise
+  `names_missing` is set.
+- `verified` needs every test by name, from every command that ran tests. `compare_suites()` gives `unproven` for
+  anything less (`unittest`, exit codes), and then `decide()` gives at most `target_resolved`. A regression that
+  numbers show is still rejected. Records are never judged again: `FinalOutcome.note` marks older ones.
+- `tool_loop.py` widens short reads to the whole function (`regions.py`), refuses many reads in a row without a
+  search or an experiment, and refuses to page through lock files. Search shows a package's whole entry.
+- `openai_compatible.py` estimates only text that the server hasn't counted yet. Never estimate from the size of
+  a reply: it holds reasoning that the server may leave out.
+- Failures of the model server that may pass (`TransientModelError`) are retried at most twice, only for the agents of
+  `investigate`, which record each retry. README mode passes no `on_retry`, so nothing is sent again there.
+- `tests/live/real.py` runs the cases of `docs/evaluations/STAGE/cases.json` and grades them later with
+  `grading.json`, which no agent may see. `tests/live/demo.py` makes the examples in `docs/demos/`.
 - `tests/live/investigate.py` evaluates the agent on the broken repos, with `--fix` the repair too. Its rubric is written before the
   runs, and results are never replaced.
 - `newcomer serve` (`src/newcomer/web/`, extra `web`) is the local dashboard: `docs/dashboard.md`. It starts
@@ -248,7 +263,9 @@ silent for 8 seconds is stopped. The agent is told to use
 - `--seed` (default 1) is sent with every request and recorded in the run's log.
   It doesn't make runs repeatable: Ollama 0.40.25 ignored it for qwen3.5:9b on a
   Mac, giving different answers for the same seed.
-- Built so far: only Ollama and other servers on this computer.
+- Built so far: only Ollama and other servers on this computer. `ollama.py` refuses models that run in Ollama's
+  cloud (by name, `remote_host` or `remote_model`). That a server on this computer passes nothing on can't be
+  shown, so never claim that inference is guaranteed to be local.
 - Ollama's OpenAI-compatible API can't set the context window, and its default
   can silently cut off long conversations. So `ollama.py` creates a copy of the
   model's settings with 32K, and checks that it is in effect.

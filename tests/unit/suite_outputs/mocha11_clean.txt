@@ -1,0 +1,17 @@
+
+> sample@1.0.0 test
+> mocha clean
+
+
+
+  One
+    ✔ a
+    ✔ b
+    - c
+
+  Two
+    ✔ a
+
+
+  3 passing (1ms)
+  1 pending

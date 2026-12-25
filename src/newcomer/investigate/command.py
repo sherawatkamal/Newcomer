@@ -20,7 +20,14 @@ from newcomer.cli_common import (
     positive_int,
 )
 from newcomer.errors import UserError
-from newcomer.investigate.report import exit_code, render_terminal, render_trace, to_json
+from newcomer.investigate.report import (
+    exit_code,
+    history,
+    render_history,
+    render_terminal,
+    render_trace,
+    to_json,
+)
 from newcomer.investigate.reproduce import Request, reproduce
 from newcomer.investigate.running import only_one
 from newcomer.investigate.schemas import (
@@ -50,10 +57,14 @@ def investigate(argv: Sequence[str]) -> int:
         if args.path or args.command:
             parser.error("--show takes no path and no --command")
         return asyncio.run(_show(args))
+    if args.list:
+        if args.path or args.command:
+            parser.error("--list takes no path and no --command")
+        return asyncio.run(_list(args))
     if not args.path or not args.command:
         parser.error("a path and --command are needed, or --show ID")
     if args.json:
-        parser.error("--json only works with --show")
+        parser.error("--json only works with --show and --list")
     if (args.diagnose or args.fix) and (args.experiments or args.repairs):
         parser.error(
             "--diagnose and --fix find their own experiments and repairs, so they take no --experiments or "
@@ -134,13 +145,28 @@ async def _investigate(args: argparse.Namespace) -> int:
     return exit_code(found)
 
 
+async def _list(args: argparse.Namespace) -> int:
+    listed = []
+    if args.database.exists():
+        with EventStore(args.database) as store:
+            listed = history(store)
+    text = render_history(listed)
+    if args.json:
+        text = json.dumps([one.model_dump(mode="json") for one in listed], indent=2) + "\n"
+    try:
+        await write_output(text, "stdout")
+    except OutputClosedError:
+        return EXIT_OUTPUT_CLOSED
+    return 0
+
+
 async def _show(args: argparse.Namespace) -> int:
     if not args.database.exists():
         raise UserError(f"There are no saved investigations in {args.database}.")
     with EventStore(args.database) as store:
         found = read_investigation(store, args.show)
         if args.json:
-            text = to_json(store, found) + "\n"
+            text = to_json(store, found, patches_folder(args.database)) + "\n"
         else:
             text = _terminal(found, args.database) + "\n" + render_trace(store, found)
     try:
@@ -176,8 +202,8 @@ def _parser() -> argparse.ArgumentParser:
         "files are never changed: you get a patch.",
         epilog="Exit codes: 0 a repair was verified, 1 the failure was reproduced (no repair, or it was "
         "rejected; with --diagnose, a cause was found), "
-        "2 error, 3 the failing command passes with the patch, but no tests could show that the rest still "
-        "works, so the patch may be wrong and needs your review, 4 blocked, "
+        "2 error, 3 the failing command passes with the patch, but it wasn't shown test by test that the "
+        "rest still works, so the patch may be wrong and needs your review, 4 blocked, "
         "5 not reproduced, no cause found or no clear answer, 130 stopped with Ctrl+C.",
         allow_abbrev=False,
     )
@@ -294,7 +320,10 @@ def _parser() -> argparse.ArgumentParser:
         help="tokens read and written for the diagnosis, and again for the repair (default %(default)s)",
     )
     parser.add_argument("--show", metavar="ID", help="show a saved investigation again")
-    parser.add_argument("--json", action="store_true", help="with --show: everything, as JSON")
+    parser.add_argument("--list", action="store_true", help="list the saved investigations, newest first")
+    parser.add_argument(
+        "--json", action="store_true", help="with --show: everything, as JSON; with --list: the list"
+    )
     parser.add_argument(
         "--database", metavar="FILE", type=Path, default=DEFAULT_PATH,
         help="where investigations are saved (default: ~/.newcomer/investigations.db)",

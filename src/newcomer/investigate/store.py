@@ -49,6 +49,23 @@ CREATE TABLE outputs (
 """
 
 
+_OLD_VERDICT = "verified_without_regression_tests"
+_RENAMED = ("verification_finished", "repair_retried", "hypothesis_status_updated")
+
+
+def _with_todays_names(kind: str, data: dict[str, Any], unverified: set[str]) -> dict[str, Any]:
+    """Older investigations used names with "verified" in them for what is only target_resolved. Nothing
+    may read them as verified, so they are translated here. What is saved stays as it is."""
+    if kind == "verification_finished" and data["result"]["verdict"] == _OLD_VERDICT:
+        return {**data, "result": {**data["result"], "verdict": "target_resolved"}}
+    if kind == "repair_retried" and data.get("verdict") == _OLD_VERDICT:
+        return {**data, "verdict": "target_resolved"}
+    renamed = kind == "hypothesis_status_updated" and data["status"] == "repair_verified"
+    if renamed and data.get("because_of") in unverified:
+        return {**data, "status": "target_resolved"}
+    return data
+
+
 class EventStore:
     """One SQLite file. Everything that goes in is redacted here, so no caller can forget it."""
 
@@ -118,9 +135,17 @@ class EventStore:
             "SELECT seq, at, type, data FROM events WHERE investigation_id = ? AND seq > ? ORDER BY seq",
             (investigation_id, after),
         )
+        found = [(seq, at, kind, json.loads(data)) for seq, at, kind, data in rows]
+        unverified = self._unverified(investigation_id) if any(e[2] in _RENAMED for e in found) else set()
         return [
-            Event(investigation_id=investigation_id, seq=seq, at=at, type=kind, data=json.loads(data))
-            for seq, at, kind, data in rows
+            Event(
+                investigation_id=investigation_id,
+                seq=seq,
+                at=at,
+                type=kind,
+                data=_with_todays_names(kind, data, unverified),
+            )
+            for seq, at, kind, data in found
         ]
 
     def ids(self) -> list[str]:
@@ -129,6 +154,15 @@ class EventStore:
             "SELECT investigation_id FROM events WHERE seq = 1 ORDER BY at DESC, investigation_id DESC"
         )
         return [str(name) for (name,) in rows]
+
+    def _unverified(self, investigation_id: str) -> set[str]:
+        """The accepted repairs that nothing showed to be free of side effects."""
+        rows = self._db.execute(
+            "SELECT data FROM events WHERE investigation_id = ? AND type = 'verification_finished'",
+            (investigation_id,),
+        )
+        results = [json.loads(data)["result"] for (data,) in rows]
+        return {r["candidate_id"] for r in results if r["verdict"] in (_OLD_VERDICT, "target_resolved")}
 
     def close(self) -> None:
         self._db.close()

@@ -193,8 +193,20 @@ A loop in `agent.py` around one conversation with the model. The prompt and tool
 - After a `different_failure`, the model sees the new error with the changed code around it, and has to
   choose: correct the change, or build on it.
 - Every request sends the whole conversation again. So a part of a file is 4000 characters, lines that
-  are still in the conversation are not sent twice (unless fewer than 40 are asked for), and from 12000 tokens on, old replies are replaced by
-  one line each. What was replaced can be asked for again.
+  are still in the conversation are not sent twice (a short part at most two more times), and from 12000
+  tokens on, old replies are replaced by one line each. What was replaced can be asked for again.
+- Reading in small steps wastes tokens, so a request for fewer than 40 lines gets the whole function or class
+  around them, or at least 80 lines. The third part of one file comes with an outline of it. After six
+  parts in a row, reading is refused until the model searches, tests or repairs something.
+- A search shows the definition if it finds exactly one. Lock files can't be paged through: a
+  search in them shows a package's whole entry.
+- The size of the next request is what the server counted for the last one and its reply, plus an estimate of
+  what is new, minus an estimate of what was removed. Both are guessed on the high side, and 6000 tokens stay free
+  for the reply. Events have both numbers: `estimated_tokens` and the server's `input_tokens`.
+- If the model server fails in a way that may pass (408, 429, 500, 502, 503, 504, or a lost connection), the same
+  request is sent again after 2 and then 8 seconds, at most twice. Each retry counts as a reply in the limit,
+  the time limit goes on, and a cancel ends the wait. Not sent again: other errors, replies that can't be read, and a
+  reply that took longer than `--reply-timeout`. Events: `model_retried`, and `model_failed` with the last reason.
 - No experiment before there are two hypotheses, so that something is compared.
 - A refused call says why. A call may be repeated once; after that it is refused. Four
   replies in a row without a usable call end the investigation, and so do three refused claims.
@@ -239,8 +251,19 @@ image, so it lists every file as added.
 
 **How tests are compared.** By name, if the names agree with the runner's own totals: pytest
 (the controller asks for its JUnit file with `PYTEST_ADDOPTS`, set the same way with and without
-the patch) and `node --test`. By totals and failing names for `unittest`, or if names and
-totals disagree. Otherwise by exit code only, and the report says so.
+the patch), `node --test` and Mocha. Mocha has no format for this that can't be mixed with the
+tests' own output, so its normal output is read. Names count only if its indentation, totals and
+list of failures agree, for one run whose output wasn't cut. Pending and skipped tests look the same
+there. By totals and failing names for `unittest`, or if names and totals disagree. Otherwise by exit
+code only.
+
+**`verified` needs names, whatever the runner.** Every command that ran tests must give the name and
+outcome of each test, with and without the patch. Totals or an exit code can show a regression, and then the
+repair is rejected. If they show none, the comparison is `unproven` and the best verdict is
+`target_resolved`, even if another command was compared by name. The same holds for a command that failed
+before without saying which tests passed, and for tests that share a name, if one of them failed before and
+one still does.
+Older records keep their verdict. If it rests on totals or an exit code, `outcome.note` says so.
 
 - A test that passed must still exist and pass. Skipped or missing is a regression.
 - A test that failed before may go on failing. One that is gone makes the result `inconclusive`.
@@ -260,18 +283,17 @@ Otherwise the result is `inconclusive`.
 
 | Verdict | Exit code | Meaning |
 |---|---|---|
-| `verified` | 0 | The original failure is gone, and everything that passed before still passes |
-| `verified_without_regression_tests` | 3 | The original failure is gone, but nothing that passed before could be compared |
+| `verified` | 0 | The original failure is gone, and every test that passed before still passes, by name |
+| `target_resolved` | 3 | The original failure is gone, but what passed before could be compared only in part, or not at all |
 | `rejected` | 1 | It breaks the policy, doesn't apply, leaves the failure, or breaks something |
 | `inconclusive` | 5 | Not enough evidence, such as a timeout or an unexplained difference |
 | `error` | 2 | The verification itself broke |
 
 With several repairs, the first verdict in the order `verified`,
-`verified_without_regression_tests`, `error`, `inconclusive`, `rejected` gives the exit code.
+`target_resolved`, `error`, `inconclusive`, `rejected` gives the exit code.
 
 **Not detected:** application code that pretends to succeed, such as one that knows the tests'
-expected values; a change to a test runner while it runs; a test that swaps places with another
-of the same name; and a regression that no test covers. Each command runs once, so a flaky test
+expected values; a change to a test runner while it runs; and a regression that no test covers. Each command runs once, so a flaky test
 can cause a wrong rejection, or hide a regression. "Verified" never means proven correct.
 
 The outcomes without a verified repair:
@@ -306,7 +328,7 @@ and that a person should read the patch.
 | Outcome | Exit code | Meaning |
 |---|---|---|
 | `verified` | 0 | Accepted, with regression evidence |
-| `target_resolved` | 3 | The failure is gone, but nothing that passed before could be compared |
+| `target_resolved` | 3 | The failure is gone, but what passed before could be compared only in part, or not at all |
 | `not_repaired`, `budget_exhausted` | 1 | No candidate was accepted. The diagnosis stays as it is. |
 | `not_started` | as the diagnosis | There was no supported diagnosis |
 | `error` | 2 | The model or the verification broke |

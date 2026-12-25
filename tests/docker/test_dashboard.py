@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx2
+import pytest
 
 from newcomer.investigate.store import EventStore
 from newcomer.models.types import Provider
@@ -32,17 +33,27 @@ def containers(database: Path, name: str) -> list[str]:
 
 
 def begin(server: Dashboard, repo: Path, **more: Any) -> str:
-    answer = server.start(repo, FAILING, setup=[], **more)
+    answer = server.start(repo, FAILING, **{"setup": [], **more})
     assert answer.status_code == 202, answer.text
     return str(server.wait(lambda job: job["investigation_id"] is not None)["investigation_id"])
 
 
-def test_a_repair_from_the_form_to_the_download(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("setup", "suite", "status", "regression"),
+    [
+        (["pip install pytest==8.4.2"], "python -m pytest", "verified", ("kept", "passed")),
+        ([], "python -m unittest", "target_resolved", ("unproven", "unavailable")),
+    ],
+)
+def test_a_repair_from_the_form_to_the_download(
+    tmp_path: Path, setup: list[str], suite: str, status: str, regression: tuple[str, str]
+) -> None:
+    """pytest names every test, so the repair can be verified. unittest gives only numbers."""
     root, database = make_repo(tmp_path / "prices", FILES), tmp_path / "db"
     before = git(root, "status", "--porcelain")
     model = FakeProvider(suspect(), attempt("tax=0", "tax=1"), claim())
     with dashboard(database, opener(model)) as server:
-        name = begin(server, root, mode="repair", regression=["python -m unittest"])
+        name = begin(server, root, mode="repair", setup=setup, regression=[suite])
         seen, stages = [], set()
         for kind, _, data in server.messages(name):  # live, while the containers run
             if kind == "record":
@@ -57,14 +68,26 @@ def test_a_repair_from_the_form_to_the_download(tmp_path: Path) -> None:
         assert stages == {"reproduce", "diagnose", "verify"}
 
         detail = server.client.get(f"/api/investigations/{name}").json()
-        assert detail["summary"]["result"]["status"] == "verified" and detail["summary"]["mode"] == "repair"
+        assert detail["summary"]["result"]["status"] == status and detail["summary"]["mode"] == "repair"
+        assert detail["summary"]["result"]["note"] == ""
+        (repair,) = detail["investigation"]["repairs"]
+        # The failing command is compared too, but nothing in it passed before.
+        (compared,) = [one["result"] for one in repair["result"]["suites"] if one["command"] == suite]
+        checks = [one for one in repair["result"]["checks"] if one["name"] == "regression"]
+        (check,) = [one["result"] for one in checks if one["detail"].startswith(f"{suite}:")]
+        assert (compared, check) == regression
+        statuses = {one["status"] for one in detail["investigation"]["hypotheses"]}
+        assert ("repair_verified" in statuses) == (status == "verified")
         assert detail["agents"][0]["turns"] == 3 and detail["summary"]["tokens"] == 330
         assert {one["kind"] for one in detail["sandboxes"]} == {
             "run", "preparation", "control", "experiment", "baseline", "verification",
         }  # fmt: skip
         assert all(one["ended_at"] for one in detail["sandboxes"])
         fix = detail["accepted_repair"]
-        patch = server.client.get(f"/api/investigations/{name}/repairs/{fix}/patch/download").content
+        address = f"/api/investigations/{name}/repairs/{fix}/patch/download"
+        refused = server.client.get(address).status_code
+        assert refused == (200 if status == "verified" else 409), "an unverified patch must be acknowledged"
+        patch = server.client.get(address, params={"acknowledged": True}).content
 
     assert git(root, "status", "--porcelain") == before, "the user's files are never touched"
     (tmp_path / "it.patch").write_bytes(patch)

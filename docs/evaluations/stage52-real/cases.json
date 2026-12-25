@@ -1,0 +1,77 @@
+{
+ "frozen": "2026-12-25, before any of these ran with a model",
+ "checked_before": "Without a model, before freezing: that each command fails as expected, that the tests run, and that the historical fix passes them and the hidden checks. So these cases say nothing about how often a failure can be reproduced.",
+ "budgets": {
+  "max_rounds": 6,
+  "max_experiments": 12,
+  "max_observations": 8,
+  "max_turns": 30,
+  "max_tool_calls": 60,
+  "max_tokens": 250000,
+  "minutes": 30,
+  "max_repairs": 3,
+  "note": "the defaults, the same for every case and as in stage 5.1"
+ },
+ "model": {
+  "model": "qwen3.5:9b",
+  "server": "Ollama 0.40.25, on this computer",
+  "context_tokens": 32768,
+  "seed": 1
+ },
+ "cases": [
+  {
+   "name": "sinon",
+   "repository": "https://github.com/sinonjs/sinon",
+   "commit": "eaa80fc715f4faa7b3b7d7ec3cf5194fd3097179",
+   "kind": "application (Node.js, Mocha)",
+   "failure": "A mock can't expect a method whose name every object has, such as toString.",
+   "setup": [
+    "PUPPETEER_SKIP_DOWNLOAD=1 npm ci"
+   ],
+   "command": "node --input-type=module -e \"import sinon from './src/sinon.js'; sinon.mock({ toString() { return 'a'; } }).expects('toString')\"",
+   "expect": "TypeError",
+   "check": [
+    "npm run build-artifacts && npx mocha --recursive 'test/{src,issues}/**/*-test.js'"
+   ],
+   "accept": [
+    "node --input-type=module -e \"import sinon from './src/sinon.js'; const o = { toString() { return 'a'; } }, m = sinon.mock(o); m.expects('toString').once().returns('b'); if (o.toString() !== 'b') throw new Error('not mocked'); m.verify()\""
+   ]
+  },
+  {
+   "name": "pyparsing",
+   "repository": "https://github.com/pyparsing/pyparsing",
+   "commit": "0cbec86ea59993ee38743e12c5ef3d181cdaffd5",
+   "kind": "dependency (Python, pytest)",
+   "failure": "With a new major version of an optional dependency, a documented option crashes.",
+   "setup": [
+    "python -m pip install -e '.[diagrams]' pytest"
+   ],
+   "command": "python -c \"import pyparsing as pp; pp.Word(pp.alphas).create_diagram('/tmp/out.html', head='<style></style>')\"",
+   "expect": "unexpected keyword argument 'head'",
+   "check": [
+    "python -m pytest tests"
+   ],
+   "accept": [
+    "python -c \"import pyparsing as pp; pp.Word(pp.alphas).create_diagram('/tmp/out.html', head='<style>x-mark</style>'); assert 'x-mark' in open('/tmp/out.html').read()\""
+   ]
+  },
+  {
+   "name": "tablib",
+   "repository": "https://github.com/jazzband/tablib",
+   "commit": "eb9834961269529500aab2c6cbaa2ac7dd87b023",
+   "kind": "application (Python, pytest)",
+   "failure": "Exporting a table with an empty column and no headers crashes.",
+   "setup": [
+    "python -m pip install -e '.[all]' pytest pytest-cov"
+   ],
+   "command": "python -c \"import tablib; d = tablib.Dataset(); d.append(('', 'a')); d.append(('', 'b')); print(d.export('rst'))\"",
+   "expect": "invalid width 0",
+   "check": [
+    "python -m pytest tests"
+   ],
+   "accept": [
+    "python -c \"import tablib; d = tablib.Dataset(); d.append(('', 'a')); d.append(('', 'b')); t = d.export('rst'); assert 'a' in t and 'b' in t\""
+   ]
+  }
+ ]
+}

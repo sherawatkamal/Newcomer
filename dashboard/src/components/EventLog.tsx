@@ -4,6 +4,10 @@ import { clock, words } from "../lib/format";
 import type { EventLine } from "../lib/types";
 import { Empty, Problem } from "./ui";
 
+/** Trouble with the model server must not look like its normal work. */
+export const eventStyle = (type: string) =>
+  type === "model_failed" ? "text-fail" : type === "model_retried" ? "text-warn" : type.startsWith("model_") ? "text-model" : "text-ink";
+
 /** Every saved event, in order. Any of them can be opened to see what was recorded. */
 export function EventLog({ investigation, records, following }: { investigation: string; records: EventLine[]; following: boolean }) {
   const [open, setOpen] = useState<number | null>(null);
@@ -29,7 +33,7 @@ export function EventLog({ investigation, records, following }: { investigation:
           >
             <span className="font-mono text-xs leading-5 text-faint">{clock(event.at)}</span>
             <span className="min-w-0">
-              <span className={event.type.startsWith("model_") ? "text-model" : "text-ink"}>{words(event.type)}</span>
+              <span className={eventStyle(event.type)}>{words(event.type)}</span>
               {event.text && <span className={`block text-xs text-soft [overflow-wrap:anywhere] ${open === event.seq ? "" : "line-clamp-2"}`}>{event.text}</span>}
             </span>
           </button>
