@@ -2,7 +2,7 @@
 #
 # A tag only builds: the packages are attached to the run, to download and try. Nothing is published unless
 # someone starts this workflow by hand and chooses where to. PyPI takes only a tag, and needs an approval in the
-# environment "pypi". TestPyPI is for trying it first.
+# environment "pypi". TestPyPI is for trying it first. Both need a commit for which all of CI passed on main.
 name: Release
 
 on:
@@ -23,6 +23,22 @@ concurrency:
   group: release-${{ github.ref }}
 
 jobs:
+  ci:
+    name: All of CI passed for this commit
+    if: github.event_name == 'workflow_dispatch' && inputs.publish != 'nowhere'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # to look up the run
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push" \
+            --jq '.workflow_runs[0] | "\(.status) \(.conclusion) \(.html_url)"')"
+          echo "CI for $GITHUB_SHA: $result"
+          [[ "$result" == "completed success "* ]]
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -66,7 +82,7 @@ jobs:
   try:
     name: Publish to TestPyPI
     if: github.event_name == 'workflow_dispatch' && inputs.publish == 'testpypi'
-    needs: build
+    needs: [ci, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: testpypi
@@ -84,7 +100,7 @@ jobs:
   publish:
     name: Publish to PyPI
     if: github.event_name == 'workflow_dispatch' && inputs.publish == 'pypi' && github.ref_type == 'tag'
-    needs: build
+    needs: [ci, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: pypi

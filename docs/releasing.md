@@ -26,7 +26,8 @@ them, builds the package and checks that everything is in it. A tag only builds.
    uvx --from dist/new/*.whl newcomer doctor
    ```
 
-4. Push `main`, and wait until CI is green, with the container tests.
+4. Push `main`, and wait until all of CI is green, with the container tests and macOS. Publishing refuses a commit for which
+   it isn't. If GitHub had no free Mac, run the cancelled jobs again.
 5. *Actions > Release > Run workflow* on `main`, with *testpypi*. Then install it from there on another computer:
 
    ```sh
@@ -37,6 +38,24 @@ them, builds the package and checks that everything is in it. A tag only builds.
    newcomer doctor
    ```
 
-6. Push the tag, which builds again. To publish: *Actions > Release > Run workflow*, choose the **tag** and *pypi*, and approve. A version on PyPI
+6. Push the tag, on a commit that CI has checked. This builds again. To publish: *Actions > Release > Run workflow*, choose the **tag** and *pypi*, and approve. A version on PyPI
    can never be replaced, only withdrawn.
 7. Make a release on GitHub from the tag, marked as a pre-release, with the text of the changelog.
+
+## Dependabot and the sample projects
+
+`fixtures/` and `fixtures-investigate/` hold small projects that the tests use as input. Some pin old versions, because that is
+the problem they exist to show. Nothing of them is in the package, Newcomer doesn't depend on what they name, and they run only
+in containers. An alert for one of their files is not about Newcomer. Before you merge a pull request for one, check that the
+sample still has its problem.
+
+On 2026-12-25 all eight open alerts were about them. They stay open until this is done, after 0.1.0-alpha:
+
+| Sample | Alerts | What to do |
+|---|---|---|
+| `parcel-rates` | 8 | pytest to 9.0.3 or newer (pull request 1). Its tests still pass |
+| `guest-list` | 6 | The same for pytest |
+| `guest-list` | 2, 3, 4, 7 | Werkzeug to 3.1.9 or newer (pull request 3). The sample still fails as it should, but `tests/broken_answers.py` and `tests/docker/test_experiments_repos.py` name the old version and must change with it |
+| `guest-list` | 1, 5 | Don't merge pull request 2: with Flask 3 the sample's problem is gone. Look for a fixed Flask that still shows it. If there is none, dismiss them with this reason |
+
+The recorded evaluations used the versions from before. Never change those records.

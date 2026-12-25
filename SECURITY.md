@@ -21,6 +21,9 @@ It runs code that you may not have read, and shows it to a model that can be tri
 
 Something that breaks one of these is a security problem. Please report it.
 
+The sample projects in `fixtures/` and `fixtures-investigate/` are broken on purpose, and some name old packages with known
+problems. They are not part of the package, and run only in containers.
+
 ## What it doesn't protect
 
 - **Containers are not a perfect boundary.** Don't run code that you believe is hostile.
