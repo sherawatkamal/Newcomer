@@ -4,9 +4,10 @@ Versions follow [PEP 440](https://peps.python.org/pep-0440/): the tag `v0.1.0-al
 Before 1.0, anything may change. What other programs can rely on is in
 [the interfaces](docs/investigate-interfaces.md).
 
-## 0.1.0-alpha (not released yet)
+## 0.1.0-alpha (2026-12-25)
 
-The first public version, a Developer Preview.
+The first public version, a Developer Preview. Install it with `pip install 'newcomer[web]==0.1.0a0'`. That includes the
+dashboard, and needs no Node.js, npm or uv.
 
 ### In it
 
@@ -29,6 +30,6 @@ The first public version, a Developer Preview.
 - Python with pip and Node.js with npm are found automatically. Give the setup for anything else yourself.
 - Only pytest, `node --test` and Mocha name every test. With others, no repair can be `verified`.
 - The dashboard runs one investigation at a time, and never applies a patch.
-- It was developed on a Mac with Docker Desktop. Windows is not supported.
+- It was developed on a Mac with Docker Desktop, and is tested on Linux with a fake model. Windows is not supported.
 
 The website in `website/` isn't part of the package. It shows three recorded investigations and all evaluation results.
