@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -49,7 +50,7 @@ def test_old_names_are_never_read_as_verified(tmp_path: Path) -> None:
         assert second.data["result"] == {"candidate_id": "fix2", "verdict": "verified"}
         assert still.data["status"] == "repair_verified"
         assert store.events("one", after=1)[0].data["status"] == "target_resolved", "also without the verdict"
-    with sqlite3.connect(path) as raw:
+    with closing(sqlite3.connect(path)) as raw:
         assert old in str(raw.execute("SELECT data FROM events WHERE seq = 1").fetchone()), (
             "nothing is rewritten"
         )
@@ -82,7 +83,8 @@ def test_writers_in_several_processes_and_threads_never_share_a_number(tmp_path:
     assert len(set(texts)) == 320
     for name in ("p0", "t3"):  # each writer's own events stay in order
         assert [text for text in texts if text.startswith(name)] == [f"{name}-{n}" for n in range(40)]
-    assert sqlite3.connect(path).execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    with closing(sqlite3.connect(path)) as raw:
+        assert raw.execute("PRAGMA integrity_check").fetchone() == ("ok",)
 
 
 def test_events_survive_kill_9(tmp_path: Path) -> None:

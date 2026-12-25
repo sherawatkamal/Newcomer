@@ -1,11 +1,21 @@
 # Newcomer
 
-Newcomer tests whether a new user can get your project running using only its
-README. It copies your repo into a fresh Docker container, where an AI agent
-follows the README and reports where it gets stuck.
+Newcomer runs your project in fresh Docker containers, with an AI model on your own computer. It does two things:
 
-> **Early development.** Newcomer can test a README with a local AI model and
-> report the result. It can't fix a README yet, and it isn't on PyPI yet.
+- **Investigate a failing command.** It reproduces the failure, tests competing explanations in separate
+  containers, and tries to write a patch. The patch is checked from scratch, and you apply it yourself.
+- **Test a README.** An agent follows it like a new user, and reports where it gets stuck.
+
+> **This is a Developer Preview (alpha). Finding causes and writing repairs without a person is experimental and
+> fails more often than it works.** In single runs on eight failures of public projects, it wrote three right patches and
+> one wrong one, and none of them reached "Repair verified". Read every patch before you use it. See
+> [all results](https://github.com/sherawatkamal/Newcomer/blob/main/docs/investigate-evaluation.md), including the failures.
+
+| Part | State |
+|---|---|
+| Reproduce a failure, run your own experiments, verify your own repair | Usable. Needs no model |
+| Let the model find the cause (`--diagnose`) and repair it (`--fix`) | **Experimental** |
+| Test a README | Usable, tried mainly on small sample projects. It can't fix a README yet |
 
 ## Requirements
 
@@ -15,7 +25,19 @@ follows the README and reports where it gets stuck.
 - Git
 - [Ollama](https://ollama.com), installed and running, with a model that can use
   tools. The default is `qwen3.5:9b`, a download of about 8 GB. It needs about
-  8 GB of free memory, on top of what Docker uses.
+  8 GB of free memory, on top of what Docker uses. Without a model, only the parts that
+  need none work.
+
+It isn't on PyPI yet, so get the source:
+
+```sh
+git clone https://github.com/sherawatkamal/Newcomer.git newcomer
+cd newcomer
+uv run newcomer doctor
+```
+
+`doctor` checks all of the above, and says what to do about what is missing. It installs and
+changes nothing.
 
 ## Test a README
 
@@ -82,7 +104,7 @@ uv run newcomer path/to/repo --run "ls -la"
 
 ## Investigate a failing command
 
-> **Being built.** It works end to end, but it was only tried on small projects with a small model.
+> **Experimental with `--diagnose` and `--fix`.** They were only tried on small and medium projects, with a small model.
 
 ```sh
 uv run newcomer investigate path/to/repo --command "npm test" --fix
@@ -141,7 +163,7 @@ you still get the diagnosis, with exit code 1.
 
 **Expect it to fail often.** With the small local model, single runs on eight failures of public projects gave three
 right patches, one wrong one and four without a patch. None was "Repair verified". See the
-[evaluations](docs/investigate-evaluation.md), and [three example runs](docs/demos/README.md).
+[evaluations](https://github.com/sherawatkamal/Newcomer/blob/main/docs/investigate-evaluation.md), and [three example runs](https://github.com/sherawatkamal/Newcomer/blob/main/docs/demos/README.md).
 
 ### Say what the program should do
 
@@ -239,7 +261,7 @@ in `~/.newcomer/patches/`, and you get a warning if it seems to contain a secret
 
 The results and the output of the commands are saved on your computer, in
 `~/.newcomer/investigations.db`. `--list` lists them, and `--show` with an investigation's ID shows one
-again. Other programs can use both with `--json`: see [the interfaces](docs/investigate-interfaces.md).
+again. Other programs can use both with `--json`: see [the interfaces](https://github.com/sherawatkamal/Newcomer/blob/main/docs/investigate-interfaces.md).
 
 ## Safety
 
@@ -258,3 +280,12 @@ models that Ollama says run in its cloud. It can't check what that server does a
 off [Ollama's cloud features](https://docs.ollama.com/faq#how-do-i-disable-ollama-cloud-features) altogether,
 start Ollama with `OLLAMA_NO_CLOUD=1`, or put `{"disable_ollama_cloud": true}` in
 `~/.ollama/server.json`, and restart it.
+
+To report a security problem, see [SECURITY.md](https://github.com/sherawatkamal/Newcomer/blob/main/SECURITY.md).
+
+## Contributing and license
+
+See [CONTRIBUTING.md](https://github.com/sherawatkamal/Newcomer/blob/main/CONTRIBUTING.md) and the [changes](https://github.com/sherawatkamal/Newcomer/blob/main/CHANGELOG.md).
+
+Newcomer is under the [Apache License 2.0](https://github.com/sherawatkamal/Newcomer/blob/main/LICENSE). The repository also contains parts of public projects that it was
+tried on, under [their own licenses](https://github.com/sherawatkamal/Newcomer/blob/main/THIRD_PARTY_NOTICES.md).

@@ -129,6 +129,12 @@ async def _test_readme(args: argparse.Namespace, limits: SandboxLimits, command_
     return EXIT_CODES[report.verdict.result]
 
 
+def _doctor(argv: Sequence[str]) -> int:
+    from newcomer.doctor import doctor
+
+    return doctor(argv)
+
+
 def _rebuild_report(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="newcomer report",
@@ -155,6 +161,7 @@ def _investigate(argv: Sequence[str]) -> int:
 
 
 _SUBCOMMANDS: dict[str, Callable[[Sequence[str]], int]] = {
+    "doctor": _doctor,
     "report": _rebuild_report,
     "investigate": _investigate,
 }
@@ -173,6 +180,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "in a fresh Docker container.",
         epilog="Exit codes: 0 passed, 1 stuck, 2 error, 3 passed with README gaps, 4 blocked, "
         "5 inconclusive. With --run: the command's own code. "
+        "To check that this computer has what Newcomer needs: newcomer doctor. "
         "To rebuild a report from a saved log: newcomer report LOG. "
         "To reproduce a failing command: newcomer investigate --help. "
         "To test a folder that is itself called report or investigate: newcomer ./report",
