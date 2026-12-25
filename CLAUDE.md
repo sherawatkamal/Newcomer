@@ -18,7 +18,7 @@ the README.
 Version 1 tests Node and Python projects: command-line tools and web apps. The
 sample repos must cover both languages too.
 
-A second mode, `newcomer investigate`, is being built: it takes a failing command,
+A second mode, `newcomer investigate`, takes a failing command,
 tests competing explanations in separate containers, and returns a patch that was
 checked from scratch. The approved plan, with its rules and stages, is
 `docs/investigate-plan.md`. Rules below that name the Newcomer agent, the Reviewer
@@ -32,9 +32,9 @@ or the README apply to README mode only; everything else applies to both.
 - Never call a paid model unless the user asks.
 - Tests that call a real model run only when the user asks.
 - Never special-case the sample repos to make tests pass.
-- README mode must keep working as it does while `investigate` is built.
+- README mode must keep working as it does.
 - Out of scope: RAG, MCP, paid services, applying patches automatically. `investigate`
-  may use SQLite, an optional read-only web API and a web page.
+  may use SQLite, and the optional local dashboard.
 
 ### Build order of README mode
 
@@ -48,7 +48,7 @@ or the README apply to README mode only; everything else applies to both.
 6. Release prep: README, `newcomer doctor` (checks Docker and the configured
    model provider), CI. Then test on 10 real open-source repos.
 
-The alpha is being prepared: `docs/releasing.md` has the steps. `newcomer doctor` (`doctor.py`) only looks: it must never
+The alpha is being prepared: `docs/releasing.md` has the steps. `website/` is the public site, not part of the package. `newcomer doctor` (`doctor.py`) only looks: it must never
 install, start or build anything.
 
 Steps 1 to 4 are done. In step 3, 14 of 15 runs of the fixtures were correct, and
@@ -338,4 +338,4 @@ uv run python -m tests.live.investigate FOLDER   # the same for investigate; onl
 uv build                      # wheel and sdist in dist/
 ```
 
-The original TypeScript version of step 1 is commit `0289bf3`.
+The original TypeScript version of step 1 is the commit "Add sandbox: run a command on a repo in a fresh container".
