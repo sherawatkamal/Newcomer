@@ -1,0 +1,97 @@
+{
+  "schema": "newcomer-site-trace/1",
+  "kind": "sample",
+  "notice": "Written by hand to show the workflow. The project is invented and the timings are illustrative. It is not a recorded run.",
+  "project": { "name": "latest-tag", "language": "Node", "summary": "Picks the newest version from a list of tags" },
+  "contract": {
+    "setup": ["npm install"],
+    "command": "npm test",
+    "expectedError": "'1.9.0' !== '1.10.0'",
+    "timeoutSeconds": 600
+  },
+  "hypotheses": [
+    { "id": "H1", "category": "runtime", "statement": "Sorting behaves differently in this version of Node" },
+    { "id": "H2", "category": "environment", "statement": "The container's locale changes the sort order" },
+    { "id": "H3", "category": "application", "statement": "Versions are sorted as text, so 1.10.0 comes before 1.9.0" }
+  ],
+  "experiments": [
+    {
+      "id": "exp1", "hypothesisId": "H1", "round": 1, "slot": 1, "kind": "runtime",
+      "action": "Use Node 20", "prediction": "npm test passes",
+      "queuedAt": 38, "startedAt": 38, "finishedAt": 57,
+      "outcome": "original_failure", "met": false,
+      "reason": "The same failure as before. This change doesn't remove it.",
+      "output": "not ok 3 - 1.10.0 is newer than 1.9.0\n'1.9.0' !== '1.10.0'\n# pass 3\n# fail 1"
+    },
+    {
+      "id": "exp2", "hypothesisId": "H2", "round": 1, "slot": 2, "kind": "variable",
+      "action": "Set LC_ALL=en_US.UTF-8", "prediction": "npm test passes",
+      "queuedAt": 38, "startedAt": 38, "finishedAt": 46,
+      "outcome": "original_failure", "met": false,
+      "reason": "The same failure as before. This change doesn't remove it.",
+      "output": "✖ 1.10.0 is newer than 1.9.0\n'1.9.0' !== '1.10.0'\nℹ pass 3\nℹ fail 1"
+    },
+    {
+      "id": "exp3", "hypothesisId": "H3", "round": 1, "slot": 2, "kind": "observe",
+      "action": "node -e 'console.log(\"1.10.0\" < \"1.9.0\")'", "prediction": "The output contains true",
+      "queuedAt": 38, "startedAt": 46, "finishedAt": 51,
+      "outcome": "observed", "met": true,
+      "reason": "Came out as predicted. An observation can support a cause, but not confirm it.",
+      "output": "true"
+    },
+    {
+      "id": "exp4", "hypothesisId": "H3", "round": 2, "slot": 1, "kind": "edit",
+      "action": "Compare numerically in src/latest.js", "prediction": "npm test passes",
+      "queuedAt": 66, "startedAt": 66, "finishedAt": 74,
+      "outcome": "target_passes", "met": true,
+      "reason": "The change removed the original failure, as predicted.",
+      "output": "✔ a single tag is the latest\n✔ a higher minor version wins\n✔ 1.10.0 is newer than 1.9.0\n✔ the input order does not matter\nℹ pass 4\nℹ fail 0"
+    }
+  ],
+  "repair": {
+    "explanation": "Compare the parts of a version as numbers instead of comparing whole versions as text.",
+    "basedOn": "exp4",
+    "patch": "diff --git a/src/latest.js b/src/latest.js\n--- a/src/latest.js\n+++ b/src/latest.js\n@@ -1,5 +1,5 @@\n /** Returns the newest version tag. */\n export function latest(tags) {\n-  const sorted = [...tags].sort();\n+  const sorted = [...tags].sort((a, b) => a.localeCompare(b, \"en\", { numeric: true }));\n   return sorted.at(-1);\n }\n"
+  },
+  "verification": {
+    "checks": [
+      { "name": "policy", "result": "passed", "detail": "1 file, 2 changed lines, nothing protected" },
+      { "name": "patch", "result": "passed", "detail": "Applied to a fresh copy in a clean container" },
+      { "name": "setup", "result": "passed", "detail": "npm install, from scratch" },
+      { "name": "environment", "result": "passed", "detail": "Same runtimes and packages as without the patch" },
+      { "name": "target", "result": "passed", "detail": "npm test passes, and the failing test passes" },
+      { "name": "regression", "result": "passed", "detail": "All 3 tests that passed before still pass" }
+    ],
+    "tests": [
+      { "name": "a single tag is the latest", "before": "passed", "after": "passed" },
+      { "name": "a higher minor version wins", "before": "passed", "after": "passed" },
+      { "name": "1.10.0 is newer than 1.9.0", "before": "failed", "after": "passed" },
+      { "name": "the input order does not matter", "before": "passed", "after": "passed" }
+    ],
+    "verdict": "verified",
+    "reason": "The original failure is gone, and everything that passed before still passes. This doesn't prove the patch correct, so read it."
+  },
+  "events": [
+    { "at": 0, "phase": "reproduce", "actor": "code", "type": "contract", "title": "Contract frozen", "detail": "Setup, failing command and expected error can't change from here on." },
+    { "at": 11, "phase": "reproduce", "actor": "code", "type": "run", "title": "Run 1 failed as expected", "detail": "npm test exited with 1 and printed the expected error." },
+    { "at": 21, "phase": "reproduce", "actor": "code", "type": "run", "title": "Run 2 failed the same way", "detail": "A second new container, the same failure. Reproduced." },
+    { "at": 26, "phase": "reproduce", "actor": "code", "type": "control", "title": "Control run failed the same way", "detail": "The prepared image shows the original failure without any change." },
+    { "at": 33, "phase": "diagnose", "actor": "model", "type": "hypothesis_proposed", "hypothesisId": "H1", "title": "H1 proposed", "detail": "Sorting behaves differently in this version of Node" },
+    { "at": 34, "phase": "diagnose", "actor": "model", "type": "hypothesis_proposed", "hypothesisId": "H2", "title": "H2 proposed", "detail": "The container's locale changes the sort order" },
+    { "at": 35, "phase": "diagnose", "actor": "model", "type": "hypothesis_proposed", "hypothesisId": "H3", "title": "H3 proposed", "detail": "Versions are sorted as text, so 1.10.0 comes before 1.9.0" },
+    { "at": 38, "phase": "diagnose", "actor": "code", "type": "round_started", "title": "Round 1: three experiments", "detail": "exp1 and exp2 start in separate containers. exp3 waits for a free one." },
+    { "at": 46, "phase": "diagnose", "actor": "code", "type": "experiment_finished", "experimentId": "exp2", "hypothesisId": "H2", "status": "weakened", "title": "exp2: same failure", "detail": "The locale made no difference. H2 is weakened." },
+    { "at": 51, "phase": "diagnose", "actor": "code", "type": "experiment_finished", "experimentId": "exp3", "hypothesisId": "H3", "status": "supported", "title": "exp3: came out as predicted", "detail": "As text, 1.10.0 is less than 1.9.0. H3 is supported." },
+    { "at": 57, "phase": "diagnose", "actor": "code", "type": "experiment_finished", "experimentId": "exp1", "hypothesisId": "H1", "status": "weakened", "title": "exp1: same failure", "detail": "Node 20 fails in the same way. H1 is weakened." },
+    { "at": 66, "phase": "diagnose", "actor": "code", "type": "round_started", "title": "Round 2: one experiment", "detail": "exp4 changes how versions are compared, in a clean container." },
+    { "at": 74, "phase": "diagnose", "actor": "code", "type": "experiment_finished", "experimentId": "exp4", "hypothesisId": "H3", "status": "intervention_validated", "title": "exp4: npm test passes", "detail": "The predicted change removed the failure. That is evidence, not proof of the only cause." },
+    { "at": 80, "phase": "repair", "actor": "model", "type": "repair_proposed", "title": "Repair proposed", "detail": "The edit from exp4 becomes a patch. Nothing is applied to your files." },
+    { "at": 81, "phase": "verify", "actor": "code", "type": "check", "check": "policy", "title": "Policy check passed", "detail": "The patch touches no tests, test settings or CI files." },
+    { "at": 93, "phase": "verify", "actor": "code", "type": "check", "check": "patch", "title": "Patch applied to a fresh copy", "detail": "A new container from the base image, never from the prepared one." },
+    { "at": 97, "phase": "verify", "actor": "code", "type": "check", "check": "setup", "title": "Setup repeated from scratch", "detail": "Everything is installed again." },
+    { "at": 98, "phase": "verify", "actor": "code", "type": "check", "check": "environment", "title": "Environment unchanged", "detail": "Runtimes and packages match the run without the patch." },
+    { "at": 101, "phase": "verify", "actor": "code", "type": "check", "check": "target", "title": "Failing command now passes", "detail": "The test that failed is there, and it passes." },
+    { "at": 102, "phase": "verify", "actor": "code", "type": "check", "check": "regression", "title": "No regressions", "detail": "All 3 tests that passed before still pass." },
+    { "at": 103, "phase": "verify", "actor": "code", "type": "verdict", "hypothesisId": "H3", "status": "repair_verified", "title": "Verified", "detail": "The patch is saved for you to read and apply yourself." }
+  ]
+}

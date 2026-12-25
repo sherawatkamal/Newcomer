@@ -1,0 +1,74 @@
+import type { LucideIcon } from "lucide-react";
+import { Boxes, FileClock, GitBranch, Repeat2, ShieldCheck, SquarePen, TestTubeDiagonal } from "lucide-react";
+
+/** implemented: works and is tested. beta: works, with known gaps. development: being built.
+ *  planned: not started. */
+export type Maturity = "implemented" | "beta" | "development" | "planned";
+
+export interface Feature {
+  title: string;
+  icon: LucideIcon;
+  maturity: Maturity;
+  body: string;
+  /** Who does this: the model proposes, code executes and decides. */
+  actor: "model" | "code";
+  flag?: string;
+}
+
+export const features: Feature[] = [
+  {
+    title: "Failure reproduction",
+    icon: Repeat2,
+    maturity: "implemented",
+    actor: "code",
+    body: "Runs your setup and the failing command twice, each time in a new container, and compares the two failures. If they don't match, it says so and stops there.",
+    flag: "--command",
+  },
+  {
+    title: "Competing hypotheses",
+    icon: GitBranch,
+    maturity: "beta",
+    actor: "model",
+    body: "A local model reads the failure and the files it needs, then proposes explanations. It must have at least two before it may test any of them.",
+    flag: "--diagnose",
+  },
+  {
+    title: "Parallel Docker experiments",
+    icon: Boxes,
+    maturity: "implemented",
+    actor: "code",
+    body: "Each experiment changes something in its own container, then reruns your command. Two run at once if there is enough memory.",
+    flag: "--experiments",
+  },
+  {
+    title: "Deterministic guardrails",
+    icon: ShieldCheck,
+    maturity: "implemented",
+    actor: "code",
+    body: "An experiment or patch that touches tests, their settings or CI files doesn't count. The model has no way to change the failing command or set a result.",
+  },
+  {
+    title: "Targeted repair",
+    icon: SquarePen,
+    maturity: "development",
+    actor: "model",
+    body: "Turns a confirmed cause into a small patch. You can already verify a repair you wrote yourself. Repairs written by the model are being built.",
+    flag: "--fix",
+  },
+  {
+    title: "Independent verification",
+    icon: TestTubeDiagonal,
+    maturity: "implemented",
+    actor: "code",
+    body: "Applies the patch to a fresh copy in a clean container, installs everything again, and compares each test with a run without the patch.",
+    flag: "--repairs",
+  },
+  {
+    title: "Persistent traces",
+    icon: FileClock,
+    maturity: "implemented",
+    actor: "code",
+    body: "Every event, command output and decision is saved in a SQLite file on your computer. Reopen any investigation later, or export all of it as JSON.",
+    flag: "--show ID --json",
+  },
+];
