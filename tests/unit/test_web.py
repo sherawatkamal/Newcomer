@@ -383,6 +383,27 @@ def test_only_one_investigation_runs_at_a_time(server: Dashboard, engine: Engine
     assert options["agent"] is None and options["repair_budget"] is None
 
 
+def test_two_investigations_in_a_row_have_two_jobs(server: Dashboard, engine: Engine, tmp_path: Path) -> None:
+    """The page follows the job that it started. The news about the first one may still be there."""
+    repo, engine.end = make_repo(tmp_path / "repo", REPO), True
+    first = server.start(repo, "python a.py").json()
+    ended = server.wait(lambda job: job["state"] == "finished")
+    assert ended["id"] == first["id"]
+    engine.end = False
+    second = server.start(repo, "python b.py").json()
+    assert second["id"] != first["id"]
+    assert second["investigation_id"] is None, "never the investigation before it"
+    running = server.wait(lambda job: job["investigation_id"] is not None)
+    assert (running["id"], running["command"]) == (second["id"], "python b.py")
+    assert running["investigation_id"] != ended["investigation_id"]
+    for kind, _, data in server.messages():
+        if kind == "job":
+            assert (data["id"], data["investigation_id"]) == (second["id"], running["investigation_id"])
+            break
+    assert server.client.post(f"/api/jobs/{first['id']}/cancel", json={}).status_code == 404
+    engine.end = True
+
+
 def test_it_waits_for_an_investigation_in_a_terminal_and_the_other_way_round(
     server: Dashboard, engine: Engine, database: Path, tmp_path: Path
 ) -> None:

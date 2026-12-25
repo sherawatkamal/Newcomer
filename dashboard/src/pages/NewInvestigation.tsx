@@ -4,7 +4,7 @@ import { Button, Mark, PageTitle, Panel, Problem } from "../components/ui";
 import { ApiError, post, useGet } from "../lib/api";
 import { plural } from "../lib/format";
 import { useLive } from "../lib/live";
-import { Link, navigate } from "../lib/router";
+import { jobAddress, Link, navigate } from "../lib/router";
 import type { Budgets, Diagnostics, Job, Mode, NewInvestigation as Asked, RepositoryReport } from "../lib/types";
 
 const MODES: { mode: Mode; title: string; text: string }[] = [
@@ -114,8 +114,7 @@ export function NewInvestigation() {
     };
     setBusy(true);
     try {
-      await post<Job>("/api/investigations", asked);
-      navigate("/live");
+      navigate(jobAddress(await post<Job>("/api/investigations", asked)));
     } catch (error) {
       fail(error);
       setBusy(false);
@@ -129,7 +128,7 @@ export function NewInvestigation() {
     <form onSubmit={(event) => void start(event)} noValidate className="max-w-4xl">
       <PageTitle title="New investigation" intro="Newcomer copies the files that Git tracks into containers. Your repository is only read." />
       <div className="space-y-5">
-        {job?.active && <Problem action={<Link href={job.investigation_id ? `/investigations/${job.investigation_id}` : "/live"} className="text-model underline">Watch it</Link>}>An investigation of {job.repo} is running. Only one can run at a time.</Problem>}
+        {job?.active && <Problem action={<Link href={jobAddress(job)} className="text-model underline">Watch it</Link>}>An investigation of {job.repo} is running. Only one can run at a time.</Problem>}
         {docker && !docker.available && <Problem>{docker.problem}</Problem>}
         <Panel title="Project">
           <div className="space-y-4">
