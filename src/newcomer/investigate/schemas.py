@@ -107,7 +107,7 @@ class Execution(Record):
     """One command, run once."""
 
     id: str
-    role: Literal["setup", "target", "intervention", "observation"]
+    role: Literal["setup", "target", "regression", "intervention", "observation"]
     command: str
     exit_code: int | None
     """None if it was stopped because it took too long."""
@@ -231,7 +231,7 @@ Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,40}$")]
 Text = Annotated[str, Field(min_length=1, max_length=2000)]
 
 HypothesisStatus = Literal["proposed", "supported", "refuted", "intervention_validated", "repair_verified"]
-"""See the table in the plan. Only the verifier (stage 3) may give repair_verified."""
+"""See the table in the plan. Only the verifier (verify.py) may give repair_verified."""
 
 
 class Hypothesis(Record):
@@ -397,7 +397,7 @@ class Evidence(Record):
 
 
 class Violation(Record):
-    when: Literal["proposal", "before_target", "after_target"]
+    when: Literal["proposal", "patch", "before_target", "after_target"]
     path: str = ""
     reason: str
 
@@ -456,6 +456,141 @@ class HypothesisState(Record):
     reason: str = ""
 
 
+# --- Repairs and their verification ---
+#
+# As with experiments, whoever proposes fills in RepairProposal, which has no field for a patch, a
+# command, a result or a verdict.
+
+
+class RepairProposal(Record):
+    explanation: Text
+    hypothesis_id: Identifier | None = None
+    edits: tuple[Edit, ...] = Field(min_length=1, max_length=20)
+
+
+class RepairPlan(Record):
+    """Repairs written by hand. Each is verified alone."""
+
+    repairs: tuple[RepairProposal, ...] = Field(min_length=1, max_length=10)
+
+
+class RepairCandidate(Record):
+    """A proposal, tied to the files and the contract it is for. Saved before anything of it runs."""
+
+    id: Identifier
+    proposal: RepairProposal
+    snapshot_sha256: str
+    contract_sha256: str
+
+
+class Patch(Record):
+    """What Git made of a candidate's edits. The file itself is saved exactly, and not redacted."""
+
+    sha256: str
+    file: str
+    """Its name in the patches folder next to the database."""
+    files: tuple[str, ...]
+    lines: int
+    """Added and removed."""
+    seems_secret: bool = False
+
+
+class SuiteTest(Record):
+    name: str
+    outcome: Literal["passed", "failed", "skipped", "could_not_run"]
+    whole_file: bool = False
+    """Stands for a file of tests that couldn't be loaded, not for one test."""
+
+
+class SuiteCounts(Record):
+    passed: int = 0
+    failed: int = 0
+    skipped: int = 0
+    could_not_run: int = 0
+
+
+class SuiteRun(Record):
+    """What one of the contract's commands did, test by test if its runner tells us."""
+
+    command: str
+    execution_id: str
+    exit_code: int | None
+    level: Literal["tests", "counts", "exit_code"]
+    """How much is known: every test by name, only numbers, or nothing but the exit code."""
+    counts: SuiteCounts = SuiteCounts()
+    tests: tuple[SuiteTest, ...] = ()
+    """With "counts", only failing tests, as far as the output names them."""
+    problem: str = ""
+    """Why it can't be used, such as too little memory."""
+
+
+class SuiteComparison(Record):
+    """The same command, without and with the patch."""
+
+    command: str
+    before: SuiteRun
+    after: SuiteRun
+    result: Literal["kept", "regressed", "unclear", "nothing_to_keep"]
+    reason: str
+    regressions: tuple[str, ...] = ()
+    """Tests that passed before and don't now, or that fail and are new."""
+    now_passing: tuple[str, ...] = ()
+    still_failing: tuple[str, ...] = ()
+    limits: tuple[str, ...] = ()
+
+
+class RegressionBaseline(Record):
+    """The contract's commands on the unpatched repo, in a new container from the base image."""
+
+    target: SuiteRun
+    regression: tuple[SuiteRun, ...] = ()
+    fingerprint: Fingerprint
+    environment: Environment
+    limits: tuple[str, ...] = ()
+
+
+class Check(Record):
+    """One condition of a verification."""
+
+    name: Literal["policy", "patch", "setup", "environment", "target", "regression"]
+    result: Literal["passed", "failed", "unclear", "unavailable"]
+    """unavailable: there is nothing to check it against."""
+    detail: str
+    execution_id: str = ""
+
+
+Verdict = Literal["verified", "verified_without_regression_tests", "rejected", "inconclusive", "error"]
+
+
+class VerificationResult(Record):
+    candidate_id: Identifier
+    verdict: Verdict
+    reason: str
+    checks: tuple[Check, ...] = ()
+    base_image_id: str
+    snapshot_sha256: str
+    contract_sha256: str
+    patch_sha256: str = ""
+    """Of the patch that was applied. Empty if none was."""
+    violations: tuple[Violation, ...] = ()
+    suites: tuple[SuiteComparison, ...] = ()
+    """The failing command first, if it runs tests, then the regression commands."""
+    environment_differences: tuple[str, ...] = ()
+    limits: tuple[str, ...] = ()
+    seconds: float
+
+
+class RepairState(Record):
+    """What is known about one candidate. Without a result, its verification never finished."""
+
+    candidate: RepairCandidate
+    patch: Patch | None = None
+    container: str = ""
+    executions: tuple[Execution, ...] = ()
+    environment: Environment | None = None
+    result: VerificationResult | None = None
+
+
 class Event(Record):
     investigation_id: str
     seq: int
@@ -486,5 +621,9 @@ class Investigation(Record):
     experiments: tuple[ExperimentState, ...] = ()
     experiments_note: str = ""
     """Why the experiments stopped early, if they did."""
+    baseline: RegressionBaseline | None = None
+    repairs: tuple[RepairState, ...] = ()
+    repairs_note: str = ""
+    """Why no repair was verified, if there were some."""
     conclusion: Conclusion | None = None
     """None if it is still running, or was killed."""

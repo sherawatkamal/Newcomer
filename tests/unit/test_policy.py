@@ -255,3 +255,84 @@ def test_an_observation_has_nothing_to_check_before() -> None:
         hypothesis_id="H1", action=Observe(command="rm -r tests"), expectation=OutputExpectation(exit_code=0)
     )
     assert policy().check_proposal(look) == []
+
+
+# --- Repairs ---
+
+
+def refused_repair(*edits: Edit) -> str:
+    return " ".join(violation.reason for violation in policy().check_repair(edits))
+
+
+def test_a_repair_follows_the_rules_for_experiments() -> None:
+    assert refused_repair(Edit(path="app.py", old="x = 1", new="x = 2")) == ""
+    assert "belongs to the tests" in refused_repair(Edit(path="tests/test_app.py", old="True", new="1"))
+    assert "configures or starts" in refused_repair(Edit(path="package.json", old="node --test", new="true"))
+    assert "tracks" in refused_repair(Edit(path="new.py", old="a", new="b"))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "import pytest; pytest.skip('later')",
+        "@pytest.mark.xfail",
+        "raise unittest.SkipTest",
+        "test.only('a', f)",
+        "xit('a', f)",
+        "__test__ = False",
+        "def pytest_collection_modifyitems(items):",
+    ],
+)
+def test_a_repair_may_not_skip_tests_from_other_files(text: str) -> None:
+    edit = Edit(path="app.py", old="x = 1", new=text)
+    assert "can skip or deselect tests" in refused_repair(edit)
+    # Text that was there before is no reason to refuse.
+    assert refused_repair(Edit(path="app.py", old=text, new=f"{text} # note")) == ""
+
+
+def test_words_that_only_look_like_skipping_are_fine() -> None:
+    assert refused_repair(Edit(path="app.py", old="x = 1", new="exit(1); row.skip(); page.only")) == ""
+
+
+def test_a_repair_must_be_small_and_do_what_it_says() -> None:
+    many = [Edit(path=f"src/{n}.py", old="a", new="b") for n in range(6)]
+    assert "At most 5" in refused_repair(*many)
+    assert policy().check_patch({"app.py"}, {"app.py"}, 200) == []
+    assert "At most 200" in policy().check_patch({"app.py"}, {"app.py"}, 201)[0].reason
+    assert "other.py" in policy().check_patch({"app.py"}, {"app.py", "other.py"}, 2)[0].reason
+    assert policy().check_patch({"app.py"}, set(), 0) != []
+
+
+def copied(listing: str = "", **changed: str | None) -> list[str]:
+    """What is found in a container that the repo was copied into. None deletes a file."""
+    files = {**FILES, **{name.replace("__", "/").replace("_dot_", "."): c for name, c in changed.items()}}
+
+    async def read_tree(path: str) -> dict[str, FileInContainer]:
+        place = path.removeprefix("/work/repo/")
+        return {
+            name: FileInContainer("link") if content == "LINK" else FileInContainer("file", content.encode())
+            for name, content in files.items()
+            if content is not None and name.split("/")[0] == place
+        }
+
+    found = FileChanges(parse_changes(listing), True)
+    violations = asyncio.run(policy().check_copy(found, read_tree, when="after_target"))
+    return [violation.path for violation in violations]
+
+
+ALL_ADDED = "A /work/repo\nA /work/repo/tests\nA /work/repo/tests/test_app.py\nA /work/repo/app.py\n"
+
+
+def test_in_a_copied_repo_protected_files_are_compared_by_content() -> None:
+    assert copied(ALL_ADDED) == []
+    assert copied(app_dot_py="x = 3") == []
+    for content in ("", None, "LINK"):
+        assert copied(tests__test_app_dot_py=content) == ["tests/test_app.py"]
+    assert copied(package_dot_json=PACKAGE.replace("1.0.0", "2.0.0")) == []
+    assert copied(package_dot_json=PACKAGE.replace("node --test", "true")) == ["package.json"]
+    assert copied(package_dot_json=None) == ["package.json"]
+
+
+def test_in_a_copied_repo_new_test_settings_are_found() -> None:
+    assert copied(f"{ALL_ADDED}A /work/repo/conftest.py\n") == ["conftest.py"]
+    assert copied(f"{ALL_ADDED}A /work/repo/tests/__pycache__\nA /work/repo/out.txt\n") == []

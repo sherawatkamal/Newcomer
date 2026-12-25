@@ -2,8 +2,21 @@
 
 import json
 import textwrap
+from collections.abc import Iterator
+from pathlib import Path
 
-from newcomer.investigate.schemas import Change, Event, ExperimentState, Investigation, Observe, Outcome
+from newcomer.investigate.schemas import (
+    Change,
+    Event,
+    ExperimentState,
+    Investigation,
+    Observe,
+    Outcome,
+    RepairState,
+    SuiteRun,
+    Verdict,
+    VerificationResult,
+)
 from newcomer.investigate.store import EventStore
 
 HEADLINES: dict[Outcome, str] = {
@@ -30,14 +43,42 @@ EXIT_CODES: dict[Outcome, int] = {
     "inconclusive": 5,
     "cancelled": 130,
 }
+VERDICTS: dict[Verdict, tuple[str, int]] = {
+    "verified": ("Repair verified", 0),
+    "verified_without_regression_tests": ("Repair verified, but without regression tests", 3),
+    "error": ("Verification failed to run", 2),
+    "inconclusive": ("Repair not decided", 5),
+    "rejected": ("Repair rejected", 1),
+}
+"""The headline and the exit code. With several repairs, the first in this order counts."""
 MAX_TESTS = 5
 
 
-def render_terminal(investigation: Investigation, width: int = 80, *, options: str = "") -> str:
+def exit_code(investigation: Investigation) -> int:
+    assert investigation.conclusion
+    if best := _best(investigation):
+        return VERDICTS[best.verdict][1]
+    return EXIT_CODES[investigation.conclusion.outcome]
+
+
+def _best(investigation: Investigation) -> VerificationResult | None:
+    if not investigation.conclusion or investigation.conclusion.outcome != "reproduced":
+        return None
+    results = [state.result for state in investigation.repairs if state.result]
+    return min(results, key=lambda result: list(VERDICTS).index(result.verdict), default=None)
+
+
+def render_terminal(
+    investigation: Investigation, width: int = 80, *, options: str = "", patches: Path | None = None
+) -> str:
+    """`patches` is the folder with the saved patches."""
     conclusion = investigation.conclusion
     title = "Not finished: it is still running, or it was killed."
     if conclusion:
         title = f"{HEADLINES[conclusion.outcome]}. {conclusion.reason}"
+    if best := _best(investigation):
+        which = f" ({best.candidate_id})" if len(investigation.repairs) > 1 else ""
+        title = f"{VERDICTS[best.verdict][0]}{which}. {best.reason}"
     lines = ["", *textwrap.wrap(title, max(40, width - 1)), ""]
 
     def add(label: str, text: str) -> None:
@@ -90,6 +131,16 @@ def render_terminal(investigation: Investigation, width: int = 80, *, options: s
         for tried in investigation.experiments:
             if tried.experiment.proposal.hypothesis_id == hypothesis.id:
                 add(f"  {tried.experiment.id}", _experiment(tried))
+    if investigation.repairs_note:
+        add("Repairs", f"Not verified. {investigation.repairs_note}")
+    for repair in investigation.repairs:
+        lines.append("")
+        add(repair.candidate.id, repair.candidate.proposal.explanation)
+        for label, text in _repair(repair, patches):
+            if label == "Patch":
+                lines.append(f"  {label:<11}{text}")  # in one piece, so that it can be copied
+            else:
+                add(label, text)
     if limits := _all_limits(investigation):
         lines.append("")
         for number, limit in enumerate(limits):
@@ -102,9 +153,10 @@ def render_trace(store: EventStore, investigation: Investigation) -> str:
     """Every event in one line, and then the output of the failing command."""
     lines = ["Events", ""]
     for event in store.events(investigation.id):
-        lines.append(f"{event.seq:>4}  {event.at:%H:%M:%S}  {event.type:<26}{_describe(event)}".rstrip())
+        lines.append(f"{event.seq:>4}  {event.at:%H:%M:%S}  {event.type:<28}{_describe(event)}".rstrip())
     everything = [run.executions for run in investigation.runs]
     everything += [state.executions for state in investigation.experiments]
+    everything += [state.executions for state in investigation.repairs]
     for executions in everything:
         for execution in executions[-1:]:
             output = store.output(investigation.id, execution.id) or ""
@@ -117,7 +169,42 @@ def render_trace(store: EventStore, investigation: Investigation) -> str:
 
 def _all_limits(investigation: Investigation) -> list[str]:
     results = [state.result for state in investigation.experiments if state.result]
-    return list(dict.fromkeys(limit for result in results for limit in result.limits))
+    limits = [limit for result in results for limit in result.limits]
+    limits += [limit for state in investigation.repairs if state.result for limit in state.result.limits]
+    return list(dict.fromkeys(limits))
+
+
+def _repair(state: RepairState, patches: Path | None) -> Iterator[tuple[str, str]]:
+    patch, result = state.patch, state.result
+    if patch:
+        yield "Changes", f"{', '.join(patch.files)} (lines added and removed: {patch.lines})"
+        yield "Patch", str(patches / patch.file if patches else patch.file)
+        if patch.seems_secret:
+            yield "Warning", "The patch seems to contain a secret. It is saved unchanged: read it first."
+    if not result:
+        yield "", "-> unfinished"
+        return
+    yield "", f"-> {result.verdict.replace('_', ' ')}. {result.reason}"
+    marks = {"passed": "ok", "failed": "FAILED", "unclear": "unclear", "unavailable": "none"}
+    for check in result.checks:
+        label = {"environment": "versions", "regression": "tests"}.get(check.name, check.name)
+        yield f"  {label}", f"{marks[check.result]}. {check.detail}"
+    for suite in result.suites:
+        yield "Before/now", f"{suite.command}: {_counts(suite.before)} -> {_counts(suite.after)}"
+        for text in suite.regressions[:MAX_TESTS]:
+            yield "", f"broken: {text}"
+        if suite.still_failing:
+            yield "", f"failed before too: {', '.join(suite.still_failing[:MAX_TESTS])}"
+    if result.environment_differences:
+        yield "Installed", "; ".join(result.environment_differences[:MAX_TESTS])
+
+
+def _counts(suite: SuiteRun) -> str:
+    if suite.level == "exit_code":
+        return f"exit code {suite.exit_code}"
+    names = {"passed": "passed", "failed": "failed", "skipped": "skipped", "could_not_run": "could not run"}
+    counts = [f"{n} {names[k]}" for k, n in suite.counts.model_dump().items() if n]
+    return ", ".join(counts) or "no tests"
 
 
 def _experiment(state: ExperimentState) -> str:
@@ -148,7 +235,24 @@ def _describe(event: Event) -> str:
     run = f"run {data['run']}: " if "run" in data else ""
     if isinstance(name := data.get("experiment"), str):
         run = f"{name}: "
+    if isinstance(name := data.get("repair"), str):
+        run = f"{name}: "
     match event.type, data:
+        case "repair_received", {"candidate": {"id": name, "proposal": {"explanation": explanation}}}:
+            return f"{name}: {explanation}"
+        case "policy_checked", {"violations": violations}:
+            count = len(violations) if isinstance(violations, list) else 0
+            return f"{run}{f'{count} violation(s)' if count else 'fine'}"
+        case "patch_created", {"patch": {"file": file, "sha256": sha256}}:
+            return f"{run}{file}, {str(sha256)[:12]}"
+        case "patch_applied", {"sha256": sha256}:
+            return f"{run}{str(sha256)[:12]}"
+        case "target_checked" | "regression_checked", {"check": {"result": result, "detail": detail}}:
+            return f"{run}{result}. {detail}"
+        case "verification_finished", {"result": {"verdict": verdict, "seconds": seconds}}:
+            return f"{run}{verdict}, {seconds} s"
+        case "baseline_failed" | "repairs_stopped", {"reason": reason}:
+            return str(reason)
         case "experiment_scheduled", {"experiment": {"id": name, "proposal": {"hypothesis_id": of}}}:
             return f"{name}: for {of}"
         case "experiment_started", {"container": container, "queue_seconds": waited}:

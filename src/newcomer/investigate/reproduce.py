@@ -22,12 +22,14 @@ from newcomer.investigate.schemas import (
     Fingerprint,
     Investigation,
     Outcome,
+    RepairPlan,
     RepoProfile,
     ReproductionSpec,
     Run,
     RunStatus,
 )
 from newcomer.investigate.store import EventStore, new_id, read_investigation
+from newcomer.investigate.verify import verify_repairs
 from newcomer.repo.frozen import FrozenRepo, freeze_repo
 from newcomer.sandbox.container import DockerSandbox
 from newcomer.sandbox.docker_cli import docker_ok
@@ -87,10 +89,16 @@ async def reproduce(
     limits: SandboxLimits,
     log: Callable[[str], None],
     plan: ExperimentPlan | None = None,
+    repairs: RepairPlan | None = None,
     budget: ExperimentBudget | None = None,
     at_once: int = DEFAULT_SLOTS,
 ) -> Investigation:
-    """With a plan, its experiments run after the failure was reproduced. If it wasn't, they don't."""
+    """After the failure was reproduced, runs the plan's experiments and then verifies the repairs.
+    If it wasn't, there is nothing to compare them with, so neither happens."""
+    known = {hypothesis.id for hypothesis in plan.hypotheses} if plan else set()
+    for repair in repairs.repairs if repairs else ():
+        if repair.hypothesis_id and repair.hypothesis_id not in known:
+            raise UserError(f"A repair names the hypothesis {repair.hypothesis_id}, but there is none.")
     with freeze_repo(path) as repo:
         for warning in repo.warnings:
             log(f"Note: {warning}")
@@ -129,19 +137,25 @@ async def reproduce(
                 comparison = compare(one, two)
                 work.record("runs_compared", comparison=comparison)
             conclusion = conclude(contract, runs, comparison)
-            if plan and conclusion.outcome != "reproduced":
-                work.record("experiments_stopped", reason="The failure was not reproduced.")
-            elif plan:
-                original = next(run.fingerprint for run in runs if run.fingerprint)
+            if conclusion.outcome != "reproduced":
+                for given_plan, kind in ((plan, "experiments_stopped"), (repairs, "repairs_stopped")):
+                    if given_plan:
+                        work.record(kind, reason="The failure was not reproduced.")
+                plan = repairs = None
+            original = next((run.fingerprint for run in runs if run.fingerprint), None)
+            baseline = Baseline(repo, profile, contract, image_id, original) if original else None
+            if plan and baseline:
                 await run_plan(
                     plan,
-                    Baseline(repo, profile, contract, image_id, original),
+                    baseline,
                     work.recorder,
                     budget=budget or ExperimentBudget(),
                     limits=limits,
                     at_once=at_once,
                     log=log,
                 )
+            if repairs and baseline:
+                await verify_repairs(repairs, baseline, work.recorder, limits=limits, log=log)
         except asyncio.CancelledError:
             stopped = Conclusion(outcome="cancelled", reason="It was stopped before it finished.")
             work.record("finished", conclusion=stopped)

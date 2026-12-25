@@ -6,6 +6,7 @@ import re
 import secrets
 import signal
 import tarfile
+import tempfile
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -124,11 +125,11 @@ class DockerSandbox:
             "exec", "--interactive", self.name, "tar", "-x", "--no-same-owner", "-f", "-", stdin=tar
         )
 
-    async def write_file(self, path: str, content: str) -> None:
+    async def write_file(self, path: str, content: str | bytes) -> None:
         script = 'mkdir -p "$(dirname "$1")" && cat > "$1"'
         await docker_ok(
             "exec", "--interactive", self.name, "bash", "-c", script, "write", path,
-            stdin=[content.encode("utf-8", "replace")],
+            stdin=[content if isinstance(content, bytes) else content.encode("utf-8", "replace")],
         )  # fmt: skip
 
     async def exec(
@@ -220,6 +221,50 @@ class DockerSandbox:
                 raise RuntimeError(f"{path} in the container is too large to read")
             file = tar.extractfile(member)
             return FileInContainer("file", file.read() if file else b"")
+
+    async def read_tree(self, path: str, *, max_bytes: int = 500_000_000) -> dict[str, FileInContainer]:
+        """Everything at and below a path, read from outside like look_at(). Empty if nothing is there.
+
+        The names are relative to the folder that `path` is in.
+        """
+        with tempfile.TemporaryFile() as archive:
+            process = await asyncio.create_subprocess_exec(
+                "docker", "cp", f"{self.name}:{path}", "-",
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, start_new_session=True,
+            )  # fmt: skip
+            assert process.stdout and process.stderr
+            try:
+                async with asyncio.timeout(120):
+                    while chunk := await process.stdout.read(1024 * 1024):
+                        archive.write(chunk)
+                        if archive.tell() > max_bytes:
+                            raise RuntimeError(f"{path} in the container is too large to check")
+                    error = await process.stderr.read(10_000)
+            finally:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                await uninterrupted(process.communicate())
+            if not archive.tell():
+                if b"Could not find the file" in error:
+                    return {}
+                raise RuntimeError(f"docker cp failed: {error.decode('utf-8', 'replace').strip()}")
+            archive.seek(0)
+            found: dict[str, FileInContainer] = {}
+            with tarfile.open(fileobj=archive, mode="r:") as tar:
+                for member in tar:
+                    file = tar.extractfile(member) if member.isreg() else None
+                    if file:
+                        entry = FileInContainer("file", file.read())
+                    elif member.islnk():
+                        # A second name for a file that is in the archive already.
+                        entry = found.get(member.linkname, FileInContainer("other"))
+                    elif member.issym():
+                        entry = FileInContainer("link")
+                    else:
+                        entry = FileInContainer("directory" if member.isdir() else "other")
+                    found[member.name.rstrip("/")] = entry
+            return found
 
     async def dispose(self) -> None:
         if not self._disposed:

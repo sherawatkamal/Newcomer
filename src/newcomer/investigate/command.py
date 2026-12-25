@@ -7,6 +7,7 @@ import shlex
 import shutil
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TypeVar
 
 from newcomer.cli_common import (
     EXIT_OUTPUT_CLOSED,
@@ -16,13 +17,23 @@ from newcomer.cli_common import (
     positive_int,
 )
 from newcomer.errors import UserError
-from newcomer.investigate.report import EXIT_CODES, render_terminal, render_trace, to_json
+from newcomer.investigate.report import exit_code, render_terminal, render_trace, to_json
 from newcomer.investigate.reproduce import Request, reproduce
-from newcomer.investigate.schemas import ExperimentBudget, ExperimentPlan, Investigation, ReproductionSpec
+from newcomer.investigate.schemas import (
+    ExperimentBudget,
+    ExperimentPlan,
+    Investigation,
+    Record,
+    RepairPlan,
+    ReproductionSpec,
+)
 from newcomer.investigate.store import DEFAULT_PATH, EventStore, read_investigation
+from newcomer.investigate.verify import patches_folder
 from newcomer.redact import redact
 from newcomer.sandbox.types import SandboxLimits
 from newcomer.terminal import OutputClosedError, log, write_output
+
+_File = TypeVar("_File", bound=Record)
 
 
 def investigate(argv: Sequence[str]) -> int:
@@ -59,7 +70,8 @@ async def _investigate(args: argparse.Namespace) -> int:
         )
     except ValueError as error:
         raise UserError(_reasons(error)) from None
-    plan = _read_plan(args.experiments) if args.experiments else None
+    plan = _read(args.experiments, ExperimentPlan, "list of experiments") if args.experiments else None
+    repairs = _read(args.repairs, RepairPlan, "list of repairs") if args.repairs else None
     budget = ExperimentBudget(
         max_experiments=args.max_experiments,
         command_seconds=args.experiment_timeout,
@@ -76,6 +88,7 @@ async def _investigate(args: argparse.Namespace) -> int:
                 limits=limits,
                 log=lambda line: log(redact(line)),
                 plan=plan,
+                repairs=repairs,
                 budget=budget,
                 at_once=args.at_once,
             )
@@ -87,7 +100,7 @@ async def _investigate(args: argparse.Namespace) -> int:
     except OutputClosedError:
         return EXIT_OUTPUT_CLOSED
     assert found.conclusion
-    return EXIT_CODES[found.conclusion.outcome]
+    return exit_code(found)
 
 
 async def _show(args: argparse.Namespace) -> int:
@@ -106,13 +119,13 @@ async def _show(args: argparse.Namespace) -> int:
     return 0
 
 
-def _read_plan(path: Path) -> ExperimentPlan:
+def _read(path: Path, kind: type[_File], what: str) -> _File:
     try:
-        return ExperimentPlan.model_validate(json.loads(path.read_text("utf-8")))
+        return kind.model_validate(json.loads(path.read_text("utf-8")))
     except OSError as error:
         raise UserError(f"Can't read {path}: {error.strerror}") from None
     except ValueError as error:
-        raise UserError(f"{path} is not a list of experiments: {_reasons(error)}") from None
+        raise UserError(f"{path} is not a {what}: {_reasons(error)}") from None
 
 
 def _reasons(error: ValueError) -> str:
@@ -127,7 +140,8 @@ def _reasons(error: ValueError) -> str:
 
 def _terminal(found: Investigation, database: Path) -> str:
     options = "" if database == DEFAULT_PATH else f" --database {shlex.quote(str(database))}"
-    return render_terminal(found, shutil.get_terminal_size().columns, options=options)
+    width = shutil.get_terminal_size().columns
+    return render_terminal(found, width, options=options, patches=patches_folder(database))
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -135,8 +149,10 @@ def _parser() -> argparse.ArgumentParser:
         prog="newcomer investigate",
         description="Runs a failing command twice, each time in a new container, and says whether it fails "
         "there in the same way. With --experiments, it then tries the changes in that file, each in a "
-        "container of its own. No model is used. Finding the cause and repairing it are not built yet.",
-        epilog="Exit codes: 1 the failure was reproduced, 2 error, 4 blocked, "
+        "container of its own. With --repairs, it checks the repairs in that file from scratch and saves "
+        "each as a patch. No model is used. Finding the cause and the repair by itself is not built yet.",
+        epilog="Exit codes: 0 a repair was verified, 1 the failure was reproduced (no repair, or it was "
+        "rejected), 2 error, 3 a repair was verified but there were no regression tests, 4 blocked, "
         "5 not reproduced or no clear answer, 130 stopped with Ctrl+C.",
         allow_abbrev=False,
     )
@@ -155,7 +171,7 @@ def _parser() -> argparse.ArgumentParser:
         "--check",
         metavar="COMMAND",
         action="append",
-        help="must still work after a repair; saved for later, not run yet (default: the project's tests)",
+        help="must still work after a repair; repeat for more commands (default: the project's tests)",
     )
     parser.add_argument("--folder", default=".", help="where the commands start, inside the repo")
     parser.add_argument(
@@ -168,6 +184,9 @@ def _parser() -> argparse.ArgumentParser:
     tests = parser.add_argument_group("experiments")
     tests.add_argument(
         "--experiments", metavar="FILE", type=Path, help="JSON file with hypotheses and experiments"
+    )
+    parser.add_argument(
+        "--repairs", metavar="FILE", type=Path, help="JSON file with repairs to verify, each as exact edits"
     )
     defaults = ExperimentBudget()
     tests.add_argument(

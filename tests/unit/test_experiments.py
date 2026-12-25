@@ -10,18 +10,21 @@ import pytest
 from pydantic import ValidationError
 
 from newcomer.errors import UserError
-from newcomer.investigate.command import _read_plan
+from newcomer.investigate.command import _read
 from newcomer.investigate.commands import Recorder
 from newcomer.investigate.experiments import (
     Baseline,
     Laboratory,
+    NotAppliedError,
     ProposalError,
     _Attempt,
     duplicate_key,
+    make_edit,
 )
 from newcomer.investigate.fingerprint import fingerprint
 from newcomer.investigate.policy import Policy
 from newcomer.investigate.schemas import (
+    Edit,
     Environment,
     ExperimentBudget,
     ExperimentPlan,
@@ -31,9 +34,10 @@ from newcomer.investigate.schemas import (
     ReproductionSpec,
 )
 from newcomer.investigate.store import EventStore, read_investigation
+from newcomer.sandbox.container import DockerSandbox
 from newcomer.sandbox.prepared import PreparedImage
 from newcomer.sandbox.slots import SandboxSlots, SlotPlan
-from newcomer.sandbox.types import SandboxLimits
+from newcomer.sandbox.types import ExecResult, SandboxLimits
 
 CONTRACT = ReproductionSpec(setup=(), command="python app.py", timeout_seconds=9)
 
@@ -113,7 +117,7 @@ def test_a_plan_from_a_file(tmp_path: Path) -> None:
         "experiments": [variable("x").model_dump(mode="json")],
     }
     file.write_text(json.dumps(plan))
-    assert _read_plan(file) == ExperimentPlan.model_validate(plan)
+    assert _read(file, ExperimentPlan, "list of experiments") == ExperimentPlan.model_validate(plan)
     plan["experiments"] = [variable("x", hypothesis="H2").model_dump(mode="json")]
     for content, problem in (
         (json.dumps(plan), "no hypothesis H2"),
@@ -122,9 +126,9 @@ def test_a_plan_from_a_file(tmp_path: Path) -> None:
     ):
         file.write_text(content)
         with pytest.raises(UserError, match=problem):
-            _read_plan(file)
+            _read(file, ExperimentPlan, "list of experiments")
     with pytest.raises(UserError, match="Can't read"):
-        _read_plan(tmp_path / "none")
+        _read(tmp_path / "none", ExperimentPlan, "list of experiments")
 
 
 def test_which_experiments_are_the_same() -> None:
@@ -326,3 +330,19 @@ def test_hypotheses_must_refer_to_what_exists(store: EventStore) -> None:
             await lab.run_round([variable("a", hypothesis="H9")])
 
     asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "error"),
+    [(64, NotAppliedError), (1, RuntimeError), (137, RuntimeError), (None, RuntimeError)],
+)
+def test_a_broken_container_is_not_blamed_on_the_edit(exit_code: int | None, error: type[Exception]) -> None:
+    class Container:
+        async def write_file(self, path: str, content: str) -> None: ...
+
+        async def exec(self, command: str, *, timeout_seconds: float) -> ExecResult:
+            return ExecResult(exit_code, None, "the text occurs 0 times", "No such container", False, 0.1)
+
+    edit = Edit(path="app.py", old="a", new="b")
+    with pytest.raises(error):
+        asyncio.run(make_edit(cast(DockerSandbox, Container()), edit))

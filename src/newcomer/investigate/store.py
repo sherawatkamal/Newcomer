@@ -53,6 +53,7 @@ class EventStore:
     """One SQLite file. Everything that goes in is redacted here, so no caller can forget it."""
 
     def __init__(self, path: Path = DEFAULT_PATH) -> None:
+        self.path = path
         try:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             # Created first, so that nobody else can read it, not even for a moment.
@@ -145,12 +146,16 @@ def read_investigation(store: EventStore, investigation_id: str) -> Investigatio
     runs: dict[int, dict[str, Any]] = {}
     hypotheses: dict[str, dict[str, Any]] = {}
     experiments: dict[str, dict[str, Any]] = {}
+    repairs: dict[str, dict[str, Any]] = {}
     for event in events:
         data: dict[str, Any] = dict(event.data)
         run = runs.setdefault(data["run"], {"number": data["run"]}) if "run" in data else {}
         # The preparation and the control run have the same events, but aren't experiments.
         if isinstance(name := data.get("experiment"), str):
             run = experiments.get(name, {})
+        # So has the regression baseline, which isn't a repair.
+        if isinstance(name := data.get("repair"), str):
+            run = repairs.get(name, {})
         match event.type:
             case "investigation_started":
                 fields |= {name: data[name] for name in ("repo", "snapshot_sha256", "notes")}
@@ -159,7 +164,7 @@ def read_investigation(store: EventStore, investigation_id: str) -> Investigatio
             case "contract_frozen":
                 fields["contract"] = ReproductionSpec.model_validate(data["contract"])
                 fields |= {"contract_sha256": data["sha256"], "given": data["given"]}
-            case "run_started" | "experiment_started":
+            case "run_started" | "experiment_started" | "verification_started":
                 run["container"] = data["container"]
             case "command_finished":
                 run.setdefault("executions", []).append(Execution.model_validate(data["execution"]))
@@ -186,6 +191,16 @@ def read_investigation(store: EventStore, investigation_id: str) -> Investigatio
                 run.setdefault("applied", []).append(data["detail"])
             case "experiment_completed" | "experiment_cancelled":
                 run["result"] = ExperimentResult.model_validate(data["result"])
+            case "repair_received":
+                repairs[data["candidate"]["id"]] = {"candidate": data["candidate"]}
+            case "patch_created":
+                run["patch"] = data["patch"]
+            case "baseline_recorded":
+                fields["baseline"] = data["baseline"]
+            case "verification_finished":
+                run["result"] = data["result"]
+            case "repairs_stopped":
+                fields["repairs_note"] = data["reason"]
             case "runs_compared":
                 fields["comparison"] = Comparison.model_validate(data["comparison"])
             case "finished":
@@ -194,4 +209,5 @@ def read_investigation(store: EventStore, investigation_id: str) -> Investigatio
         run.setdefault("status", "unfinished")
     fields["runs"] = [Run.model_validate(runs[number]) for number in sorted(runs)]
     fields |= {"hypotheses": list(hypotheses.values()), "experiments": list(experiments.values())}
+    fields["repairs"] = list(repairs.values())
     return Investigation.model_validate(fields)

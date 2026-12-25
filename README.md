@@ -82,8 +82,8 @@ uv run newcomer path/to/repo --run "ls -la"
 
 ## Investigate a failing command
 
-> **Being built.** It can reproduce a failure and test your explanations for it, but it
-> can't come up with an explanation or a repair yet.
+> **Being built.** It can reproduce a failure, test your explanations for it and verify your
+> repair, but it can't come up with an explanation or a repair yet.
 
 ```sh
 uv run newcomer investigate path/to/repo --command "npm test" --expect "503 !== 500"
@@ -97,7 +97,7 @@ Python projects with pip and Node projects with npm are supported. For others, g
 the setup commands yourself with `--setup`. `--expect` is part of the error you see,
 so that another error isn't mistaken for it.
 
-The exit code is 1 if the failure was reproduced, 5 if it wasn't or the answer isn't
+Without a repair to verify, the exit code is 1 if the failure was reproduced, 5 if it wasn't or the answer isn't
 clear, 4 if something needed isn't available, and 2 for an error.
 
 ### Test your explanations
@@ -134,6 +134,44 @@ Your own files are never changed.
 
 An experiment that changes your tests, their settings or CI files doesn't count. If a
 change makes the failure go away, that is evidence, not proof: another change might too.
+
+### Verify a repair
+
+Write the repair as exact edits: `old` must occur exactly once in the file. For example, in
+`repairs.json`:
+
+```json
+{
+  "repairs": [
+    {
+      "explanation": "Rounding up creates cents, so round down and hand out the rest",
+      "edits": [{ "path": "src/split.js", "old": "Math.round(", "new": "Math.floor(" }]
+    }
+  ]
+}
+```
+
+```sh
+uv run newcomer investigate path/to/repo --command "npm test" --repairs repairs.json
+```
+
+Newcomer turns the edits into a Git patch and applies it to a fresh copy in a new container.
+There it installs everything again, runs your command and the project's tests, and compares each
+test with a run without the patch. `--check` adds a command that must keep working. Your own files
+are never changed: `git apply` the saved patch yourself.
+
+| Verdict | Exit code | |
+|---|---|---|
+| `verified` | 0 | The failure is gone, and what passed before still passes |
+| `verified_without_regression_tests` | 3 | The failure is gone, but no test could show if something else broke |
+| `rejected` | 1 | It still fails, breaks something, or touches tests, their settings or CI files |
+| `inconclusive` | 5 | Not enough evidence |
+| `error` | 2 | The check itself failed |
+
+Tests are compared by name for pytest and `node --test`, by number for `unittest`, and by exit
+code for anything else. "Verified" doesn't mean proven correct: tests can miss mistakes, so read
+the patch. It is saved unchanged in `~/.newcomer/patches/`, and you get a warning if it seems to
+contain a secret.
 
 The results and the output of the commands are saved on your computer, in
 `~/.newcomer/investigations.db`. `--show` with an investigation's ID shows one again.

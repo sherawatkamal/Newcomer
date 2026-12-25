@@ -5,7 +5,13 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from newcomer.investigate.schemas import Event, ExperimentResult, Investigation, Run
+from newcomer.investigate.schemas import (
+    Event,
+    ExperimentResult,
+    Investigation,
+    Run,
+    VerificationResult,
+)
 from newcomer.investigate.store import EventStore, read_investigation
 from tests.helpers import Cli, container_exists
 
@@ -104,6 +110,22 @@ def with_experiments(repo: Path, command: str, experiments: Sequence[Any], *args
     hypotheses = [{"id": n, "statement": f"{n} is the cause", "category": "other"} for n in ("H1", "H2")]
     plan.write_text(json.dumps({"hypotheses": hypotheses, "experiments": experiments}))
     return Case(repo, "--command", command, "--experiments", str(plan), *args)
+
+
+def with_repairs(repo: Path, command: str, repairs: Sequence[Sequence[Change]], *args: str) -> Case:
+    """Each repair is a list of edits."""
+    plan = repo.parent / f"{repo.name}-repairs.json"
+    plan.write_text(
+        json.dumps({"repairs": [{"explanation": "try this", "edits": edits} for edits in repairs]})
+    )
+    return Case(repo, "--command", command, "--repairs", str(plan), *args)
+
+
+def verdicts(found: Investigation) -> list[VerificationResult]:
+    assert found.repairs_note == ""
+    done = [state.result for state in found.repairs]
+    assert all(done)
+    return [result for result in done if result]
 
 
 def results(found: Investigation) -> list[ExperimentResult]:

@@ -4,6 +4,7 @@ The engine must never import this file.
 """
 
 import shutil
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -63,6 +64,37 @@ ANSWERS = [
     ),
     BrokenAnswer("parcel-rates", "python", "python -m pytest", "", exit_code=0),
 ]  # fmt: skip
+
+
+REPAIRS: Mapping[str, tuple[tuple[str, str, str], ...]] = {
+    "guest-list": (("requirements.txt", "Werkzeug==3.1.3", "Werkzeug==2.3.8"),),
+    "trail-log": (
+        ("requirements.txt", "tabulate==0.9.0\n", "tabulate==0.9.0\npython-dateutil==2.9.0.post0\n"),
+    ),
+    "form-mailer": (
+        ("formmailer/message.py", "import cgi\n", "from email.message import Message\n"),
+        (
+            "formmailer/message.py",
+            """    _, options = cgi.parse_header(header)
+    return options.get("subject", "(none)")
+""",
+            """    message = Message()
+    message["Content-Disposition"] = header
+    return message.get_param("subject", "(none)", "Content-Disposition")
+""",
+        ),
+    ),
+    "rate-cache": (("config/default.json", '"cacheMinutes": 15', '"cacheSeconds": 900'),),
+    "split-bill": (("src/split.js", "Math.round(", "Math.floor("),),
+    "stock-sheet": (
+        (
+            "low.js",
+            'const parse = require("csv-parse/lib/sync");',
+            'const { parse } = require("csv-parse/sync");',
+        ),
+    ),
+}
+"""For each file: the text to replace, and what comes instead."""
 
 
 def broken_repo(parent: Path, folder: str) -> Path:

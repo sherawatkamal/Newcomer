@@ -53,8 +53,8 @@ the other was `inconclusive`. Steps 5 and 6 are paused in favor of `investigate`
 
 ### `investigate`
 
-Stages 0 to 8 are in the plan. Stages 0 (foundations), 1 (reproduce) and
-2 (experiments) are done. No model is called in any of them.
+Stages 0 to 8 are in the plan. Stages 0 (foundations), 1 (reproduce), 2 (experiments) and
+3 (verify) are done. No model is called in any of them.
 
 - `newcomer investigate <path> --command "..."` runs the contract in two new containers.
   `--show ID` shows a saved investigation, and `--json` all of it.
@@ -65,6 +65,11 @@ Stages 0 to 8 are in the plan. Stages 0 (foundations), 1 (reproduce) and
 - `--experiments FILE` runs hypotheses and experiments written by hand, as JSON
   (`ExperimentPlan`). `experiments.py` runs them, `policy.py` says what they may not
   change, and `evaluate.py` decides what they showed.
+- `--repairs FILE` verifies repairs written by hand (`RepairPlan`). `verify.py` makes and applies
+  the patch and runs the contract, `suites.py` reads and compares tests, and `verdict.py` decides.
+  Patches are saved in `patches/` next to the database.
+- In a container of the base image, `docker diff` lists every repo file as added. Compare
+  protected files by content there (`Policy.check_copy`).
 - A proposal has no field for a status, a result, a limit or the failing command.
 - Read what must be trusted from outside the container: `DockerSandbox.changes()` and
   `look_at()`.

@@ -1,0 +1,82 @@
+
+> test
+> node --test
+
+✔ top (0.3205ms)
+✖ bad (0.503417ms)
+﹣ skipped (0.035792ms) # why
+⚠ later (0.095709ms) # TODO
+▶ parent
+  ✔ child (1) (0.050167ms)
+  ✖ child # 2 (0.064708ms)
+✖ parent (0.324292ms)
+▶ group
+  ✔ same (0.047958ms)
+  ✔ nested (0.078791ms)
+✔ group (0.312792ms)
+✔ top (0.282375ms)
+ℹ tests 10
+ℹ suites 1
+ℹ pass 5
+ℹ fail 3
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 1
+ℹ duration_ms 33.56325
+
+✖ failing tests:
+
+test at test/a.test.js:2:20
+✖ bad (0.503417ms)
+  AssertionError [ERR_ASSERTION]: 1 == 2
+      at TestContext.<anonymous> (/work/repo/test/a.test.js:2:42)
+      at Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+      at Test.run (node:internal/test_runner/test:1446:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+      at Test.postRun (node:internal/test_runner/test:1588:19)
+      at Test.run (node:internal/test_runner/test:1511:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:363:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 2,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at test/a.test.js:2:90
+⚠ later (0.095709ms) # TODO
+  AssertionError [ERR_ASSERTION]: x
+      at TestContext.<anonymous> (/work/repo/test/a.test.js:2:127)
+      at Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+      at Test.run (node:internal/test_runner/test:1446:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+      at Test.postRun (node:internal/test_runner/test:1588:19)
+      at Test.run (node:internal/test_runner/test:1511:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1018:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: undefined,
+    operator: 'fail',
+    diff: 'simple'
+  }
+
+test at test/a.test.js:3:66
+✖ child # 2 (0.064708ms)
+  AssertionError [ERR_ASSERTION]: y
+      at TestContext.<anonymous> (/work/repo/test/a.test.js:3:95)
+      at Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+      at Test.run (node:internal/test_runner/test:1446:25)
+      at Test.start (node:internal/test_runner/test:1306:17)
+      at TestContext.test (node:internal/test_runner/test:409:20)
+      at TestContext.<anonymous> (/work/repo/test/a.test.js:3:66)
+      at async Test.run (node:internal/test_runner/test:1453:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1018:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: undefined,
+    operator: 'fail',
+    diff: 'simple'
+  }

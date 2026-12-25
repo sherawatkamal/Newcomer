@@ -16,7 +16,7 @@ from newcomer.investigate.store import EventStore
 from newcomer.sandbox.container import DockerSandbox
 from newcomer.sandbox.session import REPO_DIR, ShellSession
 
-Role = Literal["setup", "target", "intervention", "observation"]
+Role = Literal["setup", "target", "regression", "intervention", "observation"]
 
 
 class Recorder:
@@ -31,7 +31,8 @@ class Recorder:
 
 
 class ContainerCommands:
-    """`owner` says in every event whose command it was: {"run": 1} or {"experiment": "exp1"}."""
+    """`owner` says in every event whose command it was: {"run": 1}, {"experiment": "exp1"} or
+    {"repair": "fix1"}."""
 
     def __init__(
         self,

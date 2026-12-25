@@ -1,4 +1,4 @@
-"""What an experiment may not change: whatever decides if the failure is gone.
+"""What an experiment or a repair may not change: whatever decides if the failure is gone.
 
 These checks make cheating harder and visible. They can't make it impossible: code under test
 controls its own process, may change a file and change it back, and may alter an installed test
@@ -11,7 +11,8 @@ import posixpath
 import re
 import shlex
 import tomllib
-from collections.abc import Awaitable, Callable, Collection
+from collections import Counter
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from typing import Any, Literal
 
 from newcomer.investigate.schemas import (
@@ -66,7 +67,19 @@ _HARMLESS_NODE_OPTION = re.compile(
     r"--openssl-legacy-provider|--max-old-space-size=\d+|--(no-)?experimental-(require-module|strip-types)"
 )
 
-When = Literal["proposal", "before_target", "after_target"]
+_GIT_FILES = {".gitattributes", ".gitmodules", ".gitignore"}
+_SKIPS = re.compile(
+    r"\bpytest\.(?:mark\.)?(?:skip|skipif|xfail|importorskip)\b|\bunittest\.(?:skip\w*|expectedFailure)\b"
+    r"|\bSkipTest\b|\bskipTest\(|\b__test__\b|\bcollect_ignore\w*"
+    r"|\bpytest_(?:collect|ignore|itemcollected|runtest|pyfunc|generate_tests)\w*"
+    r"|\b(?:test|it|describe|suite)\.(?:skip|only|todo)\b|\bx(?:it|describe|test)\(|\bt\.(?:skip|todo)\("
+)
+
+MAX_REPAIR_FILES = 5
+MAX_REPAIR_LINES = 200
+"""Added and removed. A repair larger than this can't be called small, or be reviewed quickly."""
+
+When = Literal["proposal", "patch", "before_target", "after_target"]
 
 
 def why_protected(path: str) -> str:
@@ -143,17 +156,54 @@ class Policy:
     def check_proposal(self, proposal: Proposal) -> list[Violation]:
         if not isinstance(proposal.action, Intervene):
             return []
+        changes = proposal.action.changes
+        found = [
+            Violation(when="proposal", reason=f"The variable {change.name} may not be set: {reason}.")
+            for change in changes
+            if isinstance(change, SetVariable) and (reason := _why_refused(change))
+        ]
+        return found + self._check_edits([change for change in changes if isinstance(change, Edit)])
+
+    def check_repair(self, edits: Sequence[Edit]) -> list[Violation]:
+        """The rules for experiments, and those that matter only for a change that is meant to stay."""
+        found = self._check_edits(edits)
+        paths = {edit.path for edit in edits}
+        if len(paths) > MAX_REPAIR_FILES:
+            reason = f"It changes {len(paths)} files. At most {MAX_REPAIR_FILES} are allowed."
+            found.append(Violation(when="proposal", reason=reason))
+        for path in sorted(paths):
+            if posixpath.basename(path) in _GIT_FILES:
+                reason = f"{path} may not be changed: it decides how Git treats files."
+                found.append(Violation(when="proposal", path=path, reason=reason))
+        for edit in edits:
+            # Tests can be skipped from anywhere, such as from the code that they call.
+            added = Counter(_SKIPS.findall(edit.new)) - Counter(_SKIPS.findall(edit.old))
+            if added:
+                reason = f"The edit of {edit.path} adds {min(added)!r}, which can skip or deselect tests."
+                found.append(Violation(when="proposal", path=edit.path, reason=reason))
+        return found
+
+    def check_patch(self, expected: Collection[str], files: Collection[str], lines: int) -> list[Violation]:
+        """What Git says the patch changes, compared with what was proposed."""
+        found = []
+        if set(files) != set(expected):
+            other = ", ".join(sorted(set(files) ^ set(expected)))
+            found.append(
+                Violation(when="patch", reason=f"The patch doesn't change the proposed files: {other}.")
+            )
+        if lines > MAX_REPAIR_LINES:
+            reason = f"It changes {lines} lines. At most {MAX_REPAIR_LINES} are allowed."
+            found.append(Violation(when="patch", reason=reason))
+        return found
+
+    def _check_edits(self, edits: Sequence[Edit]) -> list[Violation]:
         found: list[Violation] = []
         contents: dict[str, bytes] = {}
 
-        def refuse(reason: str, path: str = "") -> None:
+        def refuse(reason: str, path: str) -> None:
             found.append(Violation(when="proposal", path=path, reason=reason))
 
-        for change in proposal.action.changes:
-            if isinstance(change, SetVariable) and (reason := _why_refused(change)):
-                refuse(f"The variable {change.name} may not be set: {reason}.")
-            if not isinstance(change, Edit):
-                continue
+        for change in edits:
             path = change.path
             if reason := self.why(path):
                 refuse(f"{path} may not be changed: {reason}.", path)
@@ -249,6 +299,54 @@ class Policy:
             ):
                 add(path, f"An observation may not change anything, but {path} was changed.")
         return list(violations.values())
+
+    async def check_copy(
+        self,
+        found: FileChanges,
+        read_tree: Callable[[str], Awaitable[dict[str, FileInContainer]]],
+        *,
+        when: When,
+    ) -> list[Violation]:
+        """For a container that the repo was copied into, so that all its files count as added.
+
+        Every protected file must still have exactly the content that it has in the frozen repo.
+        """
+        shared = [path for path in self._tracked if _is_shared(path) and path not in self._protected]
+        now: dict[str, FileInContainer] = {}
+        for place in sorted({path.split("/")[0] for path in [*self._protected, *shared]}):
+            now |= await read_tree(f"{REPO_DIR}/{place}")
+        violations = []
+
+        def add(path: str, reason: str) -> None:
+            violations.append(Violation(when=when, path=path, reason=reason))
+
+        for path in sorted(self._protected):
+            entry = now.get(path)
+            try:
+                same = entry is not None and entry.kind == "file" and entry.content == self._read(path)
+            except KeyError:  # it is a link, and those are never followed
+                same = entry is not None and entry.kind == "link"
+            if not same:
+                add(path, f"{path} was {'changed' if entry else 'deleted'}, but {self.why(path)}.")
+        for path in sorted(shared):
+            entry = now.get(path)
+            if entry is None or entry.kind != "file":
+                add(path, f"{path} was deleted or replaced, and it can configure or start the tests.")
+            elif reason := self._why_parts_differ(path, entry.content):
+                add(path, reason)
+
+        def is_ours(path: str | None) -> bool:
+            return path is not None and (path in self._tracked or path in folders or path == ".")
+
+        folders = {
+            "/".join(path.split("/")[:n]) for path in self._tracked for n in range(1, path.count("/") + 1)
+        }
+        new = tuple(change for change in found.changes if not is_ours(in_repo(change.path)))
+
+        async def nothing(path: str) -> None:
+            return None
+
+        return violations + await self.check_changes(FileChanges(new, found.complete), nothing, when=when)
 
     def changed_files(self, found: FileChanges) -> list[str]:
         """The files of the project that changed, without folders, caches and packages."""

@@ -7,7 +7,7 @@ an evidence report and a trace.
 
 This is a second mode. README testing (`newcomer <path>`) keeps working as it does.
 
-**Status:** Stages 0, 1 and 2 are done.
+**Status:** Stages 0 to 3 are done.
 
 ## Decisions
 
@@ -156,21 +156,57 @@ under test controls its own process and could fake its output.
 
 Written before the repairer. No model takes part.
 
-1. Start from the original base image, never from a prepared one.
-2. Copy in the frozen repo. Apply the exact saved patch, checked by its hash.
-3. Recreate the environment with the frozen setup commands.
-4. Run the frozen failing command and regression commands.
-5. Compare with the same commands on the unpatched repo.
+1. **Policy.** The rules above, and for repairs also: at most 5 files and 200 changed lines, no
+   Git settings, and no added text that skips tests, such as `pytest.skip`, in any file.
+2. **Patch.** Exact edits become a patch: Git makes it in a container where none of the
+   repo's code has run. It is saved unchanged, with its hash, readable only by the user.
+3. **Baseline.** Setup, failing command and regression commands without a patch, in a new
+   container from the base image. The failing command must fail as it did before.
+4. **Clean run.** Another new container from the base image, never from a prepared one: copy in
+   the frozen repo, apply the saved patch, check its hash and the resulting files, then run the
+   same commands.
+5. **Comparison**, by pure functions.
 
-Tests are compared by name and outcome where the runner is supported (pytest and
-`node --test` first): one that passed must still exist and pass, and may not become
-skipped. Elsewhere only exit codes are compared, and the report says so.
+Protected files are read back from outside both containers and compared byte by byte with the
+frozen repo. `docker diff` can't do that here: the repo is copied into a container of the base
+image, so it lists every file as added.
+
+**How tests are compared.** By name, if the names agree with the runner's own totals: pytest
+(the controller asks for its JUnit file with `PYTEST_ADDOPTS`, set the same way with and without
+the patch) and `node --test`. By totals and failing names for `unittest`, or if names and
+totals disagree. Otherwise by exit code only, and the report says so.
+
+- A test that passed must still exist and pass. Skipped or missing is a regression.
+- A test that failed before may go on failing. One that is gone makes the result `inconclusive`.
+- The failing command must pass, and so must the test that failed in it. Exit code 0 isn't enough
+  if tests fail, the test is skipped or gone, or the output still contains the original error.
+- If the failing command runs tests, the ones in it that passed before count as well.
+
+**Environment.** System, runtimes, packages and shell variables are compared with the baseline.
+Differences are only accepted if the patch changes a list of dependencies or a runtime version.
+Otherwise the result is `inconclusive`.
+
+| Verdict | Exit code | Meaning |
+|---|---|---|
+| `verified` | 0 | The original failure is gone, and everything that passed before still passes |
+| `verified_without_regression_tests` | 3 | The original failure is gone, but nothing that passed before could be compared |
+| `rejected` | 1 | It breaks the policy, doesn't apply, leaves the failure, or breaks something |
+| `inconclusive` | 5 | Not enough evidence, such as a timeout or an unexplained difference |
+| `error` | 2 | The verification itself broke |
+
+With several repairs, the first verdict in the order `verified`,
+`verified_without_regression_tests`, `error`, `inconclusive`, `rejected` gives the exit code.
+
+**Not detected:** application code that pretends to succeed, such as one that knows the tests'
+expected values; a change to a test runner while it runs; a test that swaps places with another
+of the same name; and a regression that no test covers. Each command runs once, so a flaky test
+can cause a wrong rejection, or hide a regression. "Verified" never means proven correct.
+
+The outcomes without a verified repair:
 
 | Outcome | Exit code | Meaning |
 |---|---|---|
-| `verified_with_regression_tests` | 0 | The failing command passes, and so does everything that passed before |
-| `verified_reproduction_only` | 3 | The failing command passes, but there were no usable regression tests |
-| `diagnosed` | 1 | A validated hypothesis, but no verified repair |
+| `reproduced` | 1 | No repair was given or verified |
 | `blocked` | 4 | Needs a secret or service that isn't available |
 | `setup_failed`, `different_failure`, `not_reproduced`, `unstable`, `timed_out`, `inconclusive` | 5 | No conclusion about the failure |
 | `error` | 2 | Newcomer itself could not run |
@@ -189,12 +225,18 @@ One at a time. Each ends with tests, real output and approval.
 | 1. Reproduce | `ReproductionSpec`, profile, fingerprints, event store, six broken sample repos (three per language) | All six reproduce twice as `same`; every row of the reproduction table is tested |
 | 2. Experiments | Runner, two slots, policy on experiments | Never more than two at once; an experiment that edits a test is `invalid`; a cancel leaves nothing behind |
 | 3. Verify | Patches, verifier, test comparison | Six handwritten fixes pass; deleted, renamed, skipped and weakened tests are rejected |
-| 4. Investigate | Hypotheses, engine | Every outcome is tested with the fake model; then one live run per sample repo |
+| 4. Investigate | Hypotheses, engine, shared experiments (see below) | Every outcome is tested with the fake model; then one live run per sample repo |
 | 5. Repair | Repairer, report, patch file, trace | At least 4 of 6 repaired live, and no false "verified" |
 | 6. API | FastAPI, events | A page that reconnects misses no event |
 | 7. Page | Timeline, hypotheses, experiments, diff | Finished and live runs both display correctly |
 | 8. Release | README, demo, evaluation on real repositories | See below |
 | Stretch: benchmark | Direct repair against hypothesis-driven repair | See below |
+
+**For stage 4: shared experiments.** Now, a second experiment with the same change and the same
+prediction is refused as a `duplicate`, even for another hypothesis, which then learns nothing
+from it. The same change with another prediction runs twice. Instead, the same effective
+experiment should run only once, and every hypothesis that asked for it should refer to its result
+and judge it by its own prediction, written before the run.
 
 **Decision point after stage 4:** if fewer than 4 of 6 causes are right, narrow the
 scope to dependency, runtime and configuration faults before continuing.

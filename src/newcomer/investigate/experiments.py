@@ -70,7 +70,7 @@ _EDIT_FILE = "/run/newcomer-edit.json"
 _ORDER = {"edit": 0, "runtime": 1, "package": 2, "variable": 3}
 """A new runtime has no packages, and setup may install others. So these go in this order."""
 
-_MANIFESTS = re.compile(
+MANIFESTS = re.compile(
     r"(.*requirements.*\.(txt|in)|pyproject\.toml|setup\.(py|cfg)|package(-lock)?\.json|npm-shrinkwrap\.json"
     r"|uv\.lock|poetry\.lock|constraints.*\.txt)",
     re.IGNORECASE,
@@ -79,18 +79,24 @@ _MANIFESTS = re.compile(
 
 _TEST_RUNNERS = {"pytest", "jest", "vitest", "mocha", "pluggy", "unittest2", "nose2", "ava", "tap"}
 
+_DOES_NOT_FIT = 64
+"""An exit code that neither Python nor Docker uses, so a broken container isn't blamed on the edit."""
+
 # Runs inside the container, with Debian's own Python: experiments can't change its version.
 _APPLY_EDIT = f"""
 import json, os, sys
+def refuse(reason):
+    print(reason)
+    sys.exit({_DOES_NOT_FIT})
 edit = json.load(open({_EDIT_FILE!r}))
 path = os.path.join({REPO_DIR!r}, edit["path"])
 if os.path.realpath(path) != path or not os.path.isfile(path):
-    sys.exit("it is not a plain file in the repo")
+    refuse("it is not a plain file in the repo")
 with open(path, "rb+") as file:
     content = file.read()
     count = content.count(edit["old"].encode())
     if count != 1:
-        sys.exit(f"the text to replace occurs {{count}} times, not once")
+        refuse(f"the text to replace occurs {{count}} times, not once")
     file.seek(0)
     file.write(content.replace(edit["old"].encode(), edit["new"].encode()))
     file.truncate()
@@ -313,7 +319,7 @@ class _Attempt:
         )
 
 
-class _NotApplied(Exception):
+class NotAppliedError(Exception):
     pass
 
 
@@ -493,17 +499,17 @@ class Laboratory:
         contract, sandbox = self.baseline.contract, commands.sandbox
         expectation = attempt.experiment.proposal.expectation
         assert isinstance(expectation, TargetExpectation)
-        shell_before = await _shell(sandbox)
+        shell_before = await read_shell(sandbox)
         try:
             await self._apply_all(attempt, commands, action)
-        except _NotApplied as error:
+        except NotAppliedError as error:
             if killed := await commands.out_of_memory():
                 return attempt.result("resource_limit", f"In this experiment, {killed}.")
             return attempt.result("not_applied", str(error))
 
         # What installing did, before the repo's own code gets to run.
         fine = await self._files_are_fine(attempt, sandbox, "before_target")
-        if left_behind := check_shell(shell_before, await _shell(sandbox), attempt.experiment.proposal):
+        if left_behind := check_shell(shell_before, await read_shell(sandbox), attempt.experiment.proposal):
             self._violated(attempt, left_behind)
         if not fine or left_behind:
             reason = f"The failing command was not run. {attempt.violations[0].reason}"
@@ -569,17 +575,17 @@ class Laboratory:
             )
             if execution.exit_code != 0:
                 how = "took too long" if execution.timed_out else f"failed with code {execution.exit_code}"
-                raise _NotApplied(f"The change could not be made: {command!r} {how}.")
+                raise NotAppliedError(f"The change could not be made: {command!r} {how}.")
 
         for change in changes:
             if isinstance(change, Edit):
-                await _edit(commands.sandbox, change)
+                await make_edit(commands.sandbox, change)
                 applied(change, f"edited {change.path}")
         runtimes = [change for change in changes if isinstance(change, SetRuntime)]
         for change in runtimes:
             await install(f"mise use --global --quiet {change.language}@{change.version}")
         manifests = any(
-            isinstance(c, Edit) and _MANIFESTS.fullmatch(posixpath.basename(c.path)) for c in changes
+            isinstance(c, Edit) and MANIFESTS.fullmatch(posixpath.basename(c.path)) for c in changes
         )
         if runtimes or manifests:
             replaced = "|".join(change.language for change in runtimes)
@@ -588,7 +594,7 @@ class Laboratory:
                     continue  # it would undo the change
                 execution, _ = await commands.run("setup", command)
                 if execution.exit_code != 0:
-                    raise _NotApplied(f"After the change, the setup command {command!r} failed.")
+                    raise NotAppliedError(f"After the change, the setup command {command!r} failed.")
         for change in changes:
             if isinstance(change, SetPackage):
                 await install(_install(change))
@@ -607,15 +613,16 @@ class Laboratory:
                 applied(change, _check_installed(change, environment))
 
 
-async def _edit(sandbox: DockerSandbox, edit: Edit) -> None:
+async def make_edit(sandbox: DockerSandbox, edit: Edit) -> None:
     await sandbox.write_file(_EDIT_FILE, json.dumps(edit.model_dump()))
     done = await sandbox.exec(
         f"/usr/bin/python3 -I -c {shlex.quote(_APPLY_EDIT)}; code=$?; rm -f {_EDIT_FILE}; exit $code",
         timeout_seconds=30,
     )
+    if done.exit_code == _DOES_NOT_FIT:
+        raise NotAppliedError(f"The edit of {edit.path} could not be made: {done.stdout.strip()}.")
     if done.exit_code != 0:
-        reason = done.stderr.strip().split("\n")[-1] or "the container did not answer"
-        raise _NotApplied(f"The edit of {edit.path} could not be made: {reason}.")
+        raise RuntimeError(f"the container could not edit {edit.path}: {done.stderr.strip() or 'no answer'}")
 
 
 def _install(change: SetPackage) -> str:
@@ -631,14 +638,16 @@ def _check_installed(change: SetPackage | SetRuntime, environment: Environment) 
         there = environment.runtimes.get(change.language, "")
         if f"{there}.".startswith(f"{change.version}."):
             return f"{change.language} is {there}"
-        raise _NotApplied(
+        raise NotAppliedError(
             f"{change.language} is {there or 'unknown'} after the change, not {change.version}."
         )
     packages = environment.packages.get(change.language, {})
     wanted = _package_name(change)
     there = next((v for name, v in packages.items() if _name(change.language, name) == wanted), "")
     if there != change.version:
-        raise _NotApplied(f"{change.name} is {there or 'not listed'} after the change, not {change.version}.")
+        raise NotAppliedError(
+            f"{change.name} is {there or 'not listed'} after the change, not {change.version}."
+        )
     return f"{change.name} is {there}"
 
 
@@ -650,7 +659,7 @@ def _name(language: str, name: str) -> str:
     return str(canonicalize_name(name)) if language == "python" else name
 
 
-async def _shell(sandbox: DockerSandbox) -> tuple[dict[str, str], str]:
+async def read_shell(sandbox: DockerSandbox) -> tuple[dict[str, str], str]:
     """Read from outside, because a function could replace the command that prints them."""
     texts = []
     for name in ("vars", "functions"):
@@ -687,11 +696,11 @@ def _limits(outcome: ExperimentOutcome, action: Intervene) -> tuple[str, ...]:
             "Removing the failure is evidence for the hypothesis, not proof of a unique root cause, and not "
             "a verified repair: the regression commands were not run."
         )
-    names = [c.name for c in action.changes if isinstance(c, SetPackage) and _is_test_runner(c.name)]
+    names = [c.name for c in action.changes if isinstance(c, SetPackage) and is_test_runner(c.name)]
     if names:
         limits.append(f"It changed {', '.join(names)}, which runs or supports the tests.")
     return (*limits, *LIMITS)
 
 
-def _is_test_runner(name: str) -> bool:
+def is_test_runner(name: str) -> bool:
     return name.lower() in _TEST_RUNNERS or name.lower().startswith(("pytest-", "pytest_"))
