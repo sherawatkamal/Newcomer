@@ -54,7 +54,7 @@ the other was `inconclusive`. Steps 5 and 6 are paused in favor of `investigate`
 ### `investigate`
 
 Stages 0 to 8 are in the plan. Stages 0 (foundations), 1 (reproduce), 2 (experiments) and
-3 (verify) are done. No model is called in any of them.
+3 (verify) are done, and call no model. Stage 4 (the Diagnostic Agent) is done.
 
 - `newcomer investigate <path> --command "..."` runs the contract in two new containers.
   `--show ID` shows a saved investigation, and `--json` all of it.
@@ -68,6 +68,13 @@ Stages 0 to 8 are in the plan. Stages 0 (foundations), 1 (reproduce), 2 (experim
 - `--repairs FILE` verifies repairs written by hand (`RepairPlan`). `verify.py` makes and applies
   the patch and runs the contract, `suites.py` reads and compares tests, and `verdict.py` decides.
   Patches are saved in `patches/` next to the database.
+- `--diagnose` lets the local model investigate: `agent.py` is the loop, `agent_prompts.py` the prompt
+  and tools. `judge_claim()` decides what may be concluded. The prompt is the same for every project
+  and must not hint at the sample repos: tune it only on other projects.
+- The same change runs once. Each hypothesis judges it by its own prediction, and a prediction written
+  after the result was known decides nothing.
+- `tests/live/investigate.py` evaluates the agent on the broken repos. Its rubric is written before the
+  runs, and results are never replaced.
 - In a container of the base image, `docker diff` lists every repo file as added. Compare
   protected files by content there (`Policy.check_copy`).
 - A proposal has no field for a status, a result, a limit or the failing command.
@@ -280,6 +287,7 @@ uv run pytest tests/docker    # real containers, no model calls; run the
                               # after_the_other tests and test_prepared.py
                               # by themselves
 uv run python -m tests.live   # sample repos with the real model; only when asked
+uv run python -m tests.live.investigate FOLDER   # the same for investigate; only when asked
 uv build                      # wheel and sdist in dist/
 ```
 

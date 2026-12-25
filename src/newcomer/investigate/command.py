@@ -6,6 +6,7 @@ import json
 import shlex
 import shutil
 from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import TypeVar
 
@@ -13,6 +14,8 @@ from newcomer.cli_common import (
     EXIT_OUTPUT_CLOSED,
     StopOnSignals,
     add_limits,
+    add_model,
+    open_model,
     positive_float,
     positive_int,
 )
@@ -20,12 +23,14 @@ from newcomer.errors import UserError
 from newcomer.investigate.report import exit_code, render_terminal, render_trace, to_json
 from newcomer.investigate.reproduce import Request, reproduce
 from newcomer.investigate.schemas import (
+    AgentBudget,
     ExperimentBudget,
     ExperimentPlan,
     Investigation,
     Record,
     RepairPlan,
     ReproductionSpec,
+    reasons,
 )
 from newcomer.investigate.store import DEFAULT_PATH, EventStore, read_investigation
 from newcomer.investigate.verify import patches_folder
@@ -47,6 +52,8 @@ def investigate(argv: Sequence[str]) -> int:
         parser.error("a path and --command are needed, or --show ID")
     if args.json:
         parser.error("--json only works with --show")
+    if args.diagnose and (args.experiments or args.repairs):
+        parser.error("--diagnose finds its own experiments, so it takes no --experiments or --repairs")
     return asyncio.run(_investigate(args))
 
 
@@ -69,7 +76,7 @@ async def _investigate(args: argparse.Namespace) -> int:
             timeout_seconds=request.timeout_seconds,
         )
     except ValueError as error:
-        raise UserError(_reasons(error)) from None
+        raise UserError(reasons(error)) from None
     plan = _read(args.experiments, ExperimentPlan, "list of experiments") if args.experiments else None
     repairs = _read(args.repairs, RepairPlan, "list of repairs") if args.repairs else None
     budget = ExperimentBudget(
@@ -80,7 +87,9 @@ async def _investigate(args: argparse.Namespace) -> int:
     limits = SandboxLimits(cpus=args.cpus, memory_mb=args.memory, processes=args.processes, disk_mb=args.disk)
     stop = StopOnSignals()
     try:
-        with EventStore(args.database) as store:
+        async with AsyncExitStack() as stack:
+            store = stack.enter_context(EventStore(args.database))
+            agent = await stack.enter_async_context(open_model(args, args.model)) if args.diagnose else None
             found = await reproduce(
                 args.path,
                 request,
@@ -91,6 +100,8 @@ async def _investigate(args: argparse.Namespace) -> int:
                 repairs=repairs,
                 budget=budget,
                 at_once=args.at_once,
+                agent=agent,
+                agent_budget=AgentBudget(max_rounds=args.max_rounds),
             )
         await write_output(_terminal(found, args.database), "stdout")
     except asyncio.CancelledError:
@@ -125,17 +136,7 @@ def _read(path: Path, kind: type[_File], what: str) -> _File:
     except OSError as error:
         raise UserError(f"Can't read {path}: {error.strerror}") from None
     except ValueError as error:
-        raise UserError(f"{path} is not a {what}: {_reasons(error)}") from None
-
-
-def _reasons(error: ValueError) -> str:
-    if not hasattr(error, "errors"):
-        return str(error)
-    reasons = []
-    for part in error.errors():
-        place = ".".join(str(step) for step in part["loc"])
-        reasons.append(f"{place}: {part['msg']}" if place else str(part["msg"]))
-    return "; ".join(reasons[:5]).replace("Value error, ", "")
+        raise UserError(f"{path} is not a {what}: {reasons(error)}") from None
 
 
 def _terminal(found: Investigation, database: Path) -> str:
@@ -150,10 +151,12 @@ def _parser() -> argparse.ArgumentParser:
         description="Runs a failing command twice, each time in a new container, and says whether it fails "
         "there in the same way. With --experiments, it then tries the changes in that file, each in a "
         "container of its own. With --repairs, it checks the repairs in that file from scratch and saves "
-        "each as a patch. No model is used. Finding the cause and the repair by itself is not built yet.",
+        "each as a patch. With --diagnose, a model on this computer looks for the cause with experiments of "
+        "its own. It can't repair anything yet.",
         epilog="Exit codes: 0 a repair was verified, 1 the failure was reproduced (no repair, or it was "
-        "rejected), 2 error, 3 a repair was verified but there were no regression tests, 4 blocked, "
-        "5 not reproduced or no clear answer, 130 stopped with Ctrl+C.",
+        "rejected; with --diagnose, a cause was found), "
+        "2 error, 3 a repair was verified but there were no regression tests, 4 blocked, "
+        "5 not reproduced, no cause found or no clear answer, 130 stopped with Ctrl+C.",
         allow_abbrev=False,
     )
     parser.add_argument("path", nargs="?", help="root folder of a git repository")
@@ -217,6 +220,21 @@ def _parser() -> argparse.ArgumentParser:
         type=positive_float,
         default=defaults.total_seconds / 60,
         help="time limit for all experiments together (default %(default)g)",
+    )
+    agent = parser.add_argument_group("finding the cause with a local model")
+    agent.add_argument(
+        "--diagnose",
+        action="store_true",
+        help="let a model on this computer investigate; it uses the limits for experiments, and "
+        "--max-minutes includes its own time",
+    )
+    add_model(agent, "investigates")
+    agent.add_argument(
+        "--max-rounds",
+        metavar="N",
+        type=positive_int,
+        default=AgentBudget().max_rounds,
+        help="rounds of experiments, each planned after the results of the last (default %(default)s)",
     )
     parser.add_argument("--show", metavar="ID", help="show a saved investigation again")
     parser.add_argument("--json", action="store_true", help="with --show: everything, as JSON")

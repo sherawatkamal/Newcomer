@@ -1,10 +1,12 @@
 """Decides what an experiment showed. Pure functions: the same records always give the same answer."""
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 
 from newcomer.investigate.fingerprint import compare
 from newcomer.investigate.schemas import (
     Comparison,
+    DiagnosisClaim,
+    DiagnosisOutcome,
     Evidence,
     EvidenceRef,
     Execution,
@@ -134,6 +136,51 @@ def hypothesis_status(
     if support:
         return "supported", f"{', '.join(support)} came out as predicted."
     return "proposed", "No experiment has decided anything yet."
+
+
+def judge_claim(
+    claim: DiagnosisClaim,
+    statuses: Mapping[str, HypothesisStatus],
+    results: Sequence[tuple[Proposal, ExperimentResult]],
+    is_saved_output: Callable[[str], bool],
+) -> tuple[DiagnosisOutcome | None, str]:
+    """The outcome of an investigation that the model wants to end, or None and what is missing.
+
+    The model's explanation counts for nothing here. Only experiments do.
+    """
+    done = {result.experiment_id: (proposal, result) for proposal, result in results}
+    unknown = [name for name in claim.evidence if name not in done and not is_saved_output(name)]
+    if unknown:
+        return None, f"There is no experiment or output called {', '.join(unknown)}. Cite ids that you saw."
+    if claim.conclusion == "no_diagnosis":
+        return "inconclusive", "The agent found no explanation that its experiments support."
+    if not claim.evidence:
+        return None, "Cite the ids of the experiments or outputs that show it, in evidence."
+    if claim.conclusion == "blocked":
+        return "blocked", "The agent says that something it needs isn't available here."
+    name = claim.hypothesis_id
+    if name is None or name not in statuses:
+        return None, f"There is no hypothesis {name}. Yours are: {', '.join(statuses) or 'none'}."
+    status = statuses[name]
+    if status not in ("intervention_validated", "supported"):
+        return None, f"{name} is only {status}. No experiment came out in its favor."
+    own = [
+        result.experiment_id
+        for proposal, result in results
+        if proposal.hypothesis_id == name
+        and result.prediction == "met"
+        and (status == "supported" or result.outcome == "target_passes")
+    ]
+    if not set(own) & set(claim.evidence):
+        return None, f"The evidence for {name} must include one of these experiments: {', '.join(own)}."
+    if status == "supported":
+        return "evidence_supported", (
+            f"Observations came out as {name} predicts, but no change removed the failure."
+        )
+    return "intervention_validated", (
+        f"The change that {name} calls for removed the original failure, as predicted. This is strong "
+        "evidence, not proof of a unique root cause, and not a verified repair."
+    )
 
 
 def last_line(execution: Execution, output: str, containing: str = "") -> EvidenceRef | None:

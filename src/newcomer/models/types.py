@@ -34,6 +34,8 @@ class Turn:
     stop: Literal["done", "length", "refusal"] = "done"
     input_tokens: int = 0
     output_tokens: int = 0
+    shortened: int = 0
+    """How many earlier tool replies were replaced by their summary before this request."""
 
 
 class ModelError(Exception):

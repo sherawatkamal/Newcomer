@@ -82,8 +82,8 @@ uv run newcomer path/to/repo --run "ls -la"
 
 ## Investigate a failing command
 
-> **Being built.** It can reproduce a failure, test your explanations for it and verify your
-> repair, but it can't come up with an explanation or a repair yet.
+> **Being built.** It can reproduce a failure, look for the cause, and verify your repair, but it
+> can't come up with a repair yet.
 
 ```sh
 uv run newcomer investigate path/to/repo --command "npm test" --expect "503 !== 500"
@@ -91,7 +91,7 @@ uv run newcomer investigate path/to/repo --command "npm test" --expect "503 !== 
 
 This finds the setup commands in the project's files, then runs the setup and the
 failing command twice, each time in a new container. It says whether the command
-fails there, and whether it fails in the same way both times. No model is used.
+fails there, and whether it fails in the same way both times. This part uses no model.
 
 Python projects with pip and Node projects with npm are supported. For others, give
 the setup commands yourself with `--setup`. `--expect` is part of the error you see,
@@ -99,6 +99,21 @@ so that another error isn't mistaken for it.
 
 Without a repair to verify, the exit code is 1 if the failure was reproduced, 5 if it wasn't or the answer isn't
 clear, 4 if something needed isn't available, and 2 for an error.
+
+### Let the model find the cause
+
+```sh
+uv run newcomer investigate path/to/repo --command "npm test" --diagnose
+```
+
+A model on your computer reads the files it needs, suggests explanations, and tests them with
+changes in separate containers. Newcomer, not the model, decides what each experiment showed. You
+get the likely cause, the experiments behind it, and what was ruled out.
+
+"A change confirms it" means that a change made the failure go away as predicted. It doesn't prove
+that this is the only cause, and the model's explanation can still be wrong, so read it
+critically. To limit the work, use `--max-rounds`, `--max-experiments` and `--max-minutes`. To
+choose another Ollama model, pass `--model`.
 
 ### Test your explanations
 

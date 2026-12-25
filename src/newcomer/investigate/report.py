@@ -6,7 +6,9 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from newcomer.investigate.schemas import (
+    AgentUsage,
     Change,
+    DiagnosisOutcome,
     Event,
     ExperimentState,
     Investigation,
@@ -51,6 +53,16 @@ VERDICTS: dict[Verdict, tuple[str, int]] = {
     "rejected": ("Repair rejected", 1),
 }
 """The headline and the exit code. With several repairs, the first in this order counts."""
+DIAGNOSES: dict[DiagnosisOutcome, tuple[str, int]] = {
+    # 1, as in the plan: the failure is still there, and no repair was verified.
+    "intervention_validated": ("Cause found, and a change confirms it", 1),
+    "evidence_supported": ("Likely cause found, but no change confirms it", 1),
+    "inconclusive": ("Cause not found", 5),
+    "budget_exhausted": ("Cause not found within the limits", 5),
+    "blocked": ("Blocked", 4),
+    "error": ("The investigation broke", 2),
+    "cancelled": ("Cancelled", 130),
+}
 MAX_TESTS = 5
 
 
@@ -58,6 +70,8 @@ def exit_code(investigation: Investigation) -> int:
     assert investigation.conclusion
     if best := _best(investigation):
         return VERDICTS[best.verdict][1]
+    if investigation.diagnosis and investigation.conclusion.outcome == "reproduced":
+        return DIAGNOSES[investigation.diagnosis.outcome][1]
     return EXIT_CODES[investigation.conclusion.outcome]
 
 
@@ -76,14 +90,18 @@ def render_terminal(
     title = "Not finished: it is still running, or it was killed."
     if conclusion:
         title = f"{HEADLINES[conclusion.outcome]}. {conclusion.reason}"
+    diagnosis = investigation.diagnosis
+    if diagnosis and conclusion and conclusion.outcome == "reproduced":
+        title = f"{DIAGNOSES[diagnosis.outcome][0]}. {diagnosis.reason}"
     if best := _best(investigation):
         which = f" ({best.candidate_id})" if len(investigation.repairs) > 1 else ""
         title = f"{VERDICTS[best.verdict][0]}{which}. {best.reason}"
     lines = ["", *textwrap.wrap(title, max(40, width - 1)), ""]
 
-    def add(label: str, text: str) -> None:
+    def add(label: str, text: str, most: int = 4) -> None:
         room = max(30, width - 14)
-        for number, line in enumerate(textwrap.wrap(text, room, max_lines=4, placeholder=" [...]") or [""]):
+        wrapped = textwrap.wrap(text, room, max_lines=most, placeholder=" [...]")
+        for number, line in enumerate(wrapped or [""]):
             lines.append(f"  {label if number == 0 else '':<11}{line}".rstrip())
 
     if contract := investigation.contract:
@@ -123,11 +141,22 @@ def render_terminal(
         add("Limits" if number == 0 else "", limit)
     if investigation.experiments_note:
         add("Experiments", investigation.experiments_note)
+    if diagnosis:
+        lines.append("")
+        if diagnosis.claim:
+            add("Diagnosis", diagnosis.claim.explanation, most=12)
+            add("", f"Written by the model. Based on: {', '.join(diagnosis.claim.evidence) or 'nothing'}")
+        else:
+            add("Diagnosis", "none")
+        if usage := investigation.agent:
+            add("Agent", _usage(usage))
     for state in investigation.hypotheses:
         hypothesis = state.hypothesis
         lines.append("")
         add(hypothesis.id, hypothesis.statement)
         add("", f"-> {state.status.replace('_', ' ')}. {state.reason or 'No experiment has decided it.'}")
+        if state.abandoned:
+            add("", f"given up: {state.abandoned}")
         for tried in investigation.experiments:
             if tried.experiment.proposal.hypothesis_id == hypothesis.id:
                 add(f"  {tried.experiment.id}", _experiment(tried))
@@ -172,6 +201,14 @@ def _all_limits(investigation: Investigation) -> list[str]:
     limits = [limit for result in results for limit in result.limits]
     limits += [limit for state in investigation.repairs if state.result for limit in state.result.limits]
     return list(dict.fromkeys(limits))
+
+
+def _usage(usage: AgentUsage) -> str:
+    return (
+        f"{usage.model.get('model', 'unknown model')}: {usage.turns} replies, {usage.rounds} rounds, "
+        f"{usage.refused_calls} refused calls, {usage.input_tokens} tokens read and {usage.output_tokens} "
+        f"written, {usage.model_seconds:.0f} of {usage.seconds:.0f} s in the model"
+    )
 
 
 def _repair(state: RepairState, patches: Path | None) -> Iterator[tuple[str, str]]:
@@ -221,7 +258,8 @@ def _experiment(state: ExperimentState) -> str:
 def describe_change(change: Change) -> str:
     match change.kind:
         case "edit":
-            return f"edit {change.path}"
+            old, new = (textwrap.shorten(text, 60, placeholder=" [...]") for text in (change.old, change.new))
+            return f"edit {change.path}: {old!r} -> {new!r}"
         case "variable":
             return f"set {change.name}={change.value}"
         case "package":
@@ -253,6 +291,29 @@ def _describe(event: Event) -> str:
             return f"{run}{verdict}, {seconds} s"
         case "baseline_failed" | "repairs_stopped", {"reason": reason}:
             return str(reason)
+        case "model_requested", {"turn": turn}:
+            return f"reply {turn}"
+        case "model_replied", {"turn": turn, "calls": calls, "seconds": seconds}:
+            names = [str(c["name"]) for c in calls if isinstance(c, dict)] if isinstance(calls, list) else []
+            return f"reply {turn}: {', '.join(names) or 'no tool call'}, {seconds} s"
+        case "file_inspected", {"path": path, "first_line": first, "last_line": last}:
+            return f"{path}, lines {first} to {last}"
+        case "output_inspected", {"output": output}:
+            return str(output)
+        case "files_searched", {"text": text, "matches": matches}:
+            return f"{text!r}: {matches} matches"
+        case "tool_call_refused", {"tool": tool, "reason": reason}:
+            return f"{tool}: {reason}"
+        case "hypothesis_abandoned", {"hypothesis": of, "reason": reason}:
+            return f"{of}: {reason}"
+        case "investigation_replanned", {"round": number, "after": after, "hypotheses": changed}:
+            seen = "; ".join(map(str, after)) if isinstance(after, list) else ""
+            new = f". Then {', '.join(map(str, changed))}" if isinstance(changed, list) and changed else ""
+            return f"round {number}, after {seen}{new}"
+        case "diagnosis_claimed", {"accepted": accepted, "reason": reason}:
+            return f"{'accepted' if accepted else 'not accepted'}. {reason}"
+        case "diagnosis_recorded", {"diagnosis": {"outcome": outcome}}:
+            return str(outcome)
         case "experiment_scheduled", {"experiment": {"id": name, "proposal": {"hypothesis_id": of}}}:
             return f"{name}: for {of}"
         case "experiment_started", {"container": container, "queue_seconds": waited}:

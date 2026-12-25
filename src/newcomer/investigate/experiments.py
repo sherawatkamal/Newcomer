@@ -20,6 +20,7 @@ from packaging.utils import canonicalize_name
 
 from newcomer.investigate.commands import ContainerCommands, Recorder
 from newcomer.investigate.evaluate import (
+    COULD_NOT_RUN,
     check_prediction,
     hypothesis_status,
     judge_output,
@@ -35,6 +36,7 @@ from newcomer.investigate.schemas import (
     Edit,
     Environment,
     Evidence,
+    Execution,
     Experiment,
     ExperimentBudget,
     ExperimentOutcome,
@@ -287,6 +289,9 @@ class _Attempt:
     violations: list[Violation] = field(default_factory=list)
     changed_files: tuple[str, ...] = ()
     limits: tuple[str, ...] = ()
+    execution: Execution | None = None
+    """The failing command or the observation, once it ran."""
+    done: ExperimentResult | None = None
 
     def result(
         self,
@@ -345,8 +350,18 @@ class Laboratory:
         self._usual, self._deadline, self._log = usual, deadline, log
         self._hypotheses: dict[str, HypothesisStatus] = {}
         self._results: list[tuple[Proposal, ExperimentResult]] = []
-        self._seen: dict[str, str] = {}
+        self._first: dict[str, _Attempt] = {}
+        """The experiment that really ran, for each different thing that was tried."""
+        self._asked: set[tuple[str, str, str]] = set()
         self._scheduled = self._counted = 0
+
+    @property
+    def experiments_left(self) -> int:
+        return self.budget.max_experiments - self._counted
+
+    @property
+    def results(self) -> list[tuple[Proposal, ExperimentResult]]:
+        return list(self._results)
 
     def add_hypothesis(self, hypothesis: Hypothesis) -> None:
         if hypothesis.id in self._hypotheses:
@@ -357,22 +372,68 @@ class Laboratory:
         self._hypotheses[hypothesis.id] = "proposed"
         self.recorder.record("hypothesis_proposed", hypothesis=hypothesis)
 
-    def status(self, hypothesis_id: str) -> HypothesisStatus:
-        return self._hypotheses[hypothesis_id]
+    @property
+    def statuses(self) -> dict[str, HypothesisStatus]:
+        return dict(self._hypotheses)
 
     async def run_round(self, proposals: Sequence[Proposal]) -> list[ExperimentResult]:
         """All at the same time, as far as there are slots. One that fails doesn't stop the others."""
         for proposal in proposals:
             if proposal.hypothesis_id not in self._hypotheses:
                 raise ProposalError(f"there is no hypothesis {proposal.hypothesis_id}")
-        # Everything is saved before the first one starts.
+        # Everything is saved before the first one starts, so no prediction can know a result
+        # of its own round.
         attempts = [self._schedule(proposal) for proposal in proposals]
-        async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(self._supervise(attempt, refusal)) for attempt, refusal in attempts]
-        return [task.result() for task in tasks]
+        shared = [attempt for attempt, other in attempts if isinstance(other, _Attempt)]
+        known = {id(attempt) for attempt in self._first.values() if attempt.done}
+        try:
+            async with asyncio.TaskGroup() as group:
+                for attempt, other in attempts:
+                    if not isinstance(other, _Attempt):
+                        group.create_task(self._supervise(attempt, other))
+        except asyncio.CancelledError:
+            for attempt in shared:
+                self._cancelled(attempt)
+            raise
+        for attempt, other in attempts:
+            if isinstance(other, _Attempt):
+                self._finish(attempt, self._share(attempt, other, known=id(other) in known))
+        return [attempt.done for attempt, _ in attempts if attempt.done]
 
-    def _schedule(self, proposal: Proposal) -> tuple[_Attempt, ExperimentResult | None]:
-        """Decides at once if it may run. If not, returns the result."""
+    def _share(self, attempt: _Attempt, first: _Attempt, *, known: bool) -> ExperimentResult:
+        """Judges what another experiment showed by this one's own prediction. Nothing runs again.
+
+        All of it happened in the same investigation: same files, same prepared image, same contract.
+        """
+        done, name = first.done, first.experiment.id
+        assert done
+        for field_name in ("evidence", "fingerprint", "comparison", "violations", "changed_files", "limits"):
+            setattr(attempt, field_name, getattr(first, field_name))
+        if done.outcome in COULD_NOT_RUN or not first.execution:
+            return attempt.result(done.outcome, f"The same as {name}. {done.reason}", duplicate_of=name)
+        if known:
+            reason = (
+                f"{name} already did exactly this, so nothing ran again. Its result was known before this "
+                f"prediction was written, so it can't confirm or contradict it. {done.reason}"
+            )
+            return attempt.result(done.outcome, reason, duplicate_of=name)
+        expectation = attempt.experiment.proposal.expectation
+        output = self.recorder.store.output(self.recorder.id, first.execution.id) or ""
+        if isinstance(expectation, OutputExpectation):
+            outcome, prediction, reason = judge_output(expectation, first.execution, output)
+        else:
+            found = done.fingerprint
+            error_found = bool(
+                expectation.error
+                and found
+                and find_expected(expectation.error, output, found).found == "in_failure"
+            )
+            outcome = done.outcome
+            prediction, reason = check_prediction(expectation, outcome, error_found)
+        return attempt.result(outcome, f"Shares the run of {name}. {reason}", prediction, duplicate_of=name)
+
+    def _schedule(self, proposal: Proposal) -> tuple[_Attempt, "ExperimentResult | _Attempt | None"]:
+        """Decides at once if it must run (None), has a result, or shares that of another."""
         self._scheduled += 1
         experiment = Experiment(
             id=f"exp{self._scheduled}",
@@ -386,21 +447,26 @@ class Laboratory:
         self.recorder.record("experiment_scheduled", experiment=experiment)
 
         key = duplicate_key(proposal)
-        if earlier := self._seen.get(key):
-            reason = f"{earlier} makes the same change or observation and expects the same."
-            return attempt, attempt.result("duplicate", reason, duplicate_of=earlier)
+        asked = (key, proposal.hypothesis_id, proposal.expectation.model_dump_json())
+        if earlier := self._first.get(key):
+            name = earlier.experiment.id
+            if asked in self._asked:
+                reason = f"{name} already did this for the same hypothesis and with the same prediction."
+                return attempt, attempt.result("duplicate", reason, duplicate_of=name)
+            self._asked.add(asked)
+            return attempt, earlier
         if self._counted >= self.budget.max_experiments:
             reason = f"All {self.budget.max_experiments} experiments of the budget were used."
             return attempt, attempt.result("budget_exhausted", reason)
         self._counted += 1
-        self._seen[key] = experiment.id
+        self._first[key] = attempt
+        self._asked.add(asked)
         if violations := self.policy.check_proposal(proposal):
             self._violated(attempt, violations)
             return attempt, attempt.result("invalid", f"Refused before it ran. {violations[0].reason}")
         return attempt, None
 
     async def _supervise(self, attempt: _Attempt, refusal: ExperimentResult | None) -> ExperimentResult:
-        name = attempt.experiment.id
         timer = asyncio.timeout_at(self._deadline)
         if refusal:
             return self._finish(attempt, refusal)
@@ -408,8 +474,7 @@ class Laboratory:
             async with timer:
                 result = await self._perform(attempt)
         except asyncio.CancelledError:
-            stopped = attempt.result("cancelled", "It was stopped before it finished.")
-            self.recorder.record("experiment_cancelled", experiment=name, result=stopped)
+            self._cancelled(attempt)
             raise
         except DiskLimitError as error:
             result = attempt.result("resource_limit", str(error))
@@ -422,10 +487,15 @@ class Laboratory:
             else:
                 result = attempt.result("infrastructure_error", str(error) or type(error).__name__)
                 # It says nothing, so the same experiment may be tried again.
-                self._seen.pop(duplicate_key(attempt.experiment.proposal), None)
+                self._first.pop(duplicate_key(attempt.experiment.proposal), None)
         return self._finish(attempt, result)
 
+    def _cancelled(self, attempt: _Attempt) -> None:
+        stopped = attempt.result("cancelled", "It was stopped before it finished.")
+        self.recorder.record("experiment_cancelled", experiment=attempt.experiment.id, result=stopped)
+
     def _finish(self, attempt: _Attempt, result: ExperimentResult) -> ExperimentResult:
+        attempt.done = result
         self.recorder.record("experiment_completed", experiment=result.experiment_id, result=result)
         self._log(f"{result.experiment_id}: {result.outcome.replace('_', ' ')}. {result.reason}")
         self._results.append((attempt.experiment.proposal, result))
@@ -480,6 +550,7 @@ class Laboratory:
         execution, output = await commands.run(
             "observation", action.command, timeout_seconds=self.budget.command_seconds
         )
+        attempt.execution = execution
         outcome, prediction, reason = judge_output(expectation, execution, output)
         found = expectation.contains if expectation.contains in output else ""
         attempt.evidence = (
@@ -517,6 +588,7 @@ class Laboratory:
 
         # Always the contract's own command: a proposal has no field for it.
         execution, output = await commands.run("target", contract.command)
+        attempt.execution = execution
         error_found = False
         expected = None
         if execution.exit_code != 0:
@@ -671,9 +743,10 @@ async def read_shell(sandbox: DockerSandbox) -> tuple[dict[str, str], str]:
 
 
 def duplicate_key(proposal: Proposal) -> str:
-    """The same for experiments that surely do the same and expect the same, for any hypothesis.
+    """The same for experiments that surely do the same, whatever they expect and for any hypothesis.
 
-    Everything else about them is the same anyway: image, files and failing command.
+    Everything else about them is the same anyway: image, files and failing command. Never compare
+    keys of two investigations.
     """
     action = proposal.action
     if isinstance(action, Observe):
@@ -686,7 +759,7 @@ def duplicate_key(proposal: Proposal) -> str:
         # Edits stay in their order, because one may build on another. The others are independent
         # only between kinds, which are always applied in the same order.
         does.sort(key=lambda data: _ORDER[data["kind"]])
-    return json.dumps([action.kind, does, proposal.expectation.model_dump(mode="json")], sort_keys=True)
+    return json.dumps([action.kind, does], sort_keys=True)
 
 
 def _limits(outcome: ExperimentOutcome, action: Intervene) -> tuple[str, ...]:

@@ -152,6 +152,49 @@ protected, because it may be the program that needs the repair.
 These rules make cheating harder and visible. They are not a security guarantee: code
 under test controls its own process and could fake its output.
 
+### Shared experiments
+
+The same change, or the same observation, runs once per investigation. Every hypothesis that
+asked for it in that round refers to the one run (`duplicate_of`) and is judged by its own prediction. If the
+result was already known when the prediction was written, the prediction stays `undecided`: it
+could no longer fail. Asking again for the same hypothesis with the same prediction is a `duplicate`.
+Nothing is shared between investigations, so the files, the image and the contract are always the same.
+
+## The Diagnostic Agent
+
+A loop in `agent.py` around one conversation with the model. The prompt and tools are in
+`agent_prompts.py` and are the same for every project.
+
+1. The model gets the failure, its output, the code around it, the profile, the short lists of
+   dependencies, the names of the files, and its limits. It asks for anything else.
+2. It answers with tool calls: `read_file`, `search_files`, `read_output`, `propose_hypotheses`,
+   `abandon_hypothesis`, `test_change`, `observe`, `finish`.
+3. All experiments of one reply are one round and run at the same time, up to two at once.
+4. It sees what our code decided about each, and goes on as it likes. There is no fixed order.
+
+- No experiment before there are two hypotheses, so that something is compared.
+- A refused call says why. A call may be repeated once; after that it is refused. Four
+  replies in a row without a usable call end the investigation, and so do three refused claims.
+- With `finish`, the model names a hypothesis and its evidence. `judge_claim()` checks that the
+  ids exist and that an experiment of that hypothesis came out in its favor.
+- Files come from the frozen repo. Long files and outputs are shown in parts, and the report
+  counts how often something was shortened.
+- Events hold what can be observed: messages, calls, refusals, results. Not the model's reasoning.
+
+| Diagnosis | Exit code | Meaning |
+|---|---|---|
+| `intervention_validated` | 1 | A change that the hypothesis calls for removed the failure, as predicted. Not proof of the only cause, and not a verified repair. |
+| `evidence_supported` | 1 | Only observations support it |
+| `inconclusive` | 5 | No explanation is supported |
+| `budget_exhausted` | 5 | Rounds, replies, time or context ran out |
+| `blocked` | 4 | The agent says that something isn't available. Not checked by our code. |
+| `error` | 2 | The model or Docker broke, or the model made no usable calls |
+| `cancelled` | 130 | Stopped |
+
+**What our code can't check:** whether the explanation in words fits the change that was tested.
+A change can work for another reason than the one the model gives. So the evaluation grades the
+explanation by hand, apart from the validation.
+
 ## Verification
 
 Written before the repairer. No model takes part.
@@ -225,18 +268,12 @@ One at a time. Each ends with tests, real output and approval.
 | 1. Reproduce | `ReproductionSpec`, profile, fingerprints, event store, six broken sample repos (three per language) | All six reproduce twice as `same`; every row of the reproduction table is tested |
 | 2. Experiments | Runner, two slots, policy on experiments | Never more than two at once; an experiment that edits a test is `invalid`; a cancel leaves nothing behind |
 | 3. Verify | Patches, verifier, test comparison | Six handwritten fixes pass; deleted, renamed, skipped and weakened tests are rejected |
-| 4. Investigate | Hypotheses, engine, shared experiments (see below) | Every outcome is tested with the fake model; then one live run per sample repo |
+| 4. Investigate | Hypotheses, Diagnostic Agent, shared experiments | Every outcome is tested with the fake model; then one live run per sample repo |
 | 5. Repair | Repairer, report, patch file, trace | At least 4 of 6 repaired live, and no false "verified" |
 | 6. API | FastAPI, events | A page that reconnects misses no event |
 | 7. Page | Timeline, hypotheses, experiments, diff | Finished and live runs both display correctly |
 | 8. Release | README, demo, evaluation on real repositories | See below |
 | Stretch: benchmark | Direct repair against hypothesis-driven repair | See below |
-
-**For stage 4: shared experiments.** Now, a second experiment with the same change and the same
-prediction is refused as a `duplicate`, even for another hypothesis, which then learns nothing
-from it. The same change with another prediction runs twice. Instead, the same effective
-experiment should run only once, and every hypothesis that asked for it should refer to its result
-and judge it by its own prediction, written before the run.
 
 **Decision point after stage 4:** if fewer than 4 of 6 causes are right, narrow the
 scope to dependency, runtime and configuration faults before continuing.

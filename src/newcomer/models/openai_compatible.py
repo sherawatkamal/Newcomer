@@ -96,7 +96,7 @@ class OpenAICompatibleConversation:
                 self._messages.append(
                     {"role": "tool", "tool_call_id": reply.call_id, "content": reply.content}
                 )
-        self._make_room()
+        shortened = self._make_room()
 
         # Some models drop earlier reasoning when a new user message arrives, so
         # only then may the server's count go down.
@@ -128,13 +128,15 @@ class OpenAICompatibleConversation:
             stop="length" if finish == "length" else "refusal" if finish == "content_filter" else "done",
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            shortened=shortened,
         )
 
-    def _make_room(self) -> None:
-        """Replaces old tool replies with their summaries when the context fills up."""
+    def _make_room(self) -> int:
+        """Replaces old tool replies with their summaries when the context fills up. Returns how many."""
         limit = self._provider.context_tokens
         if self._estimate() <= limit * SHORTEN_ABOVE:
-            return
+            return 0
+        before = len(self._summaries)
         for index in sorted(self._summaries)[:-KEEP_RECENT_REPLIES]:
             self._messages[index] = {**self._messages[index], "content": self._summaries.pop(index)}
             # The server's count no longer describes these messages.
@@ -143,6 +145,7 @@ class OpenAICompatibleConversation:
                 break
         if self._estimate() > limit - MAX_REPLY_TOKENS:
             raise ContextFullError(f"The conversation no longer fits in {limit} tokens.")
+        return before - len(self._summaries)
 
     def _estimate(self) -> int:
         """Tokens in the whole request, guessed on the high side where not yet counted."""

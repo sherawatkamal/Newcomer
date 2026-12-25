@@ -62,9 +62,13 @@ def test_two_dependencies_and_a_failure_behind_the_failure(tmp_path: Path) -> No
     case = with_experiments(root, "python -m pytest", experiments)
     found = case.finish()
     assert outcomes(found) == [
-        "target_passes", "original_failure", "different_failure", "duplicate", "target_passes",
+        "target_passes", "original_failure", "different_failure", "target_passes", "target_passes",
     ]  # fmt: skip
-    assert statuses(found) == ["intervention_validated", "refuted"]
+    shared = results(found)[3]
+    assert (shared.duplicate_of, shared.prediction) == ("exp1", "met")
+    assert found.experiments[3].executions == ()
+    # H2 predicted one failure too many, and then the same success as H1.
+    assert statuses(found)[0] == "intervention_validated"
 
     different = results(found)[2]
     assert different.prediction == "undecided"

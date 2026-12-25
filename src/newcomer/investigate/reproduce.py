@@ -7,11 +7,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from newcomer.errors import UserError
+from newcomer.investigate.agent import diagnose
 from newcomer.investigate.commands import ContainerCommands, Recorder
 from newcomer.investigate.experiments import Baseline, run_plan
 from newcomer.investigate.fingerprint import compare, find_expected, fingerprint
 from newcomer.investigate.profile import profile_repo
 from newcomer.investigate.schemas import (
+    AgentBudget,
     Comparison,
     Conclusion,
     Environment,
@@ -30,6 +32,7 @@ from newcomer.investigate.schemas import (
 )
 from newcomer.investigate.store import EventStore, new_id, read_investigation
 from newcomer.investigate.verify import verify_repairs
+from newcomer.models.types import Provider
 from newcomer.repo.frozen import FrozenRepo, freeze_repo
 from newcomer.sandbox.container import DockerSandbox
 from newcomer.sandbox.docker_cli import docker_ok
@@ -92,8 +95,11 @@ async def reproduce(
     repairs: RepairPlan | None = None,
     budget: ExperimentBudget | None = None,
     at_once: int = DEFAULT_SLOTS,
+    agent: Provider | None = None,
+    agent_budget: AgentBudget | None = None,
 ) -> Investigation:
     """After the failure was reproduced, runs the plan's experiments and then verifies the repairs.
+    With `agent`, that model investigates instead of following a plan.
     If it wasn't, there is nothing to compare them with, so neither happens."""
     known = {hypothesis.id for hypothesis in plan.hypotheses} if plan else set()
     for repair in repairs.repairs if repairs else ():
@@ -141,7 +147,7 @@ async def reproduce(
                 for given_plan, kind in ((plan, "experiments_stopped"), (repairs, "repairs_stopped")):
                     if given_plan:
                         work.record(kind, reason="The failure was not reproduced.")
-                plan = repairs = None
+                plan = repairs = agent = None
             original = next((run.fingerprint for run in runs if run.fingerprint), None)
             baseline = Baseline(repo, profile, contract, image_id, original) if original else None
             if plan and baseline:
@@ -150,6 +156,18 @@ async def reproduce(
                     baseline,
                     work.recorder,
                     budget=budget or ExperimentBudget(),
+                    limits=limits,
+                    at_once=at_once,
+                    log=log,
+                )
+            if agent and baseline:
+                await diagnose(
+                    agent,
+                    baseline,
+                    next(run for run in runs if run.fingerprint),
+                    work.recorder,
+                    budget=budget or ExperimentBudget(),
+                    agent_budget=agent_budget or AgentBudget(),
                     limits=limits,
                     at_once=at_once,
                     log=log,

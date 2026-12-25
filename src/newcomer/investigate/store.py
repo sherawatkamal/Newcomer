@@ -185,6 +185,10 @@ def read_investigation(store: EventStore, investigation_id: str) -> Investigatio
                 hypotheses[hypothesis.id] = {"hypothesis": hypothesis}
             case "hypothesis_status_updated":
                 hypotheses[data["hypothesis"]] |= {"status": data["status"], "reason": data["reason"]}
+            case "hypothesis_abandoned":
+                hypotheses[data["hypothesis"]]["abandoned"] = data["reason"]
+            case "diagnosis_recorded":
+                fields |= {"diagnosis": data["diagnosis"], "agent": data["usage"]}
             case "experiment_scheduled":
                 experiments[data["experiment"]["id"]] = {"experiment": data["experiment"]}
             case "intervention_applied":

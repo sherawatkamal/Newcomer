@@ -454,6 +454,56 @@ class HypothesisState(Record):
     hypothesis: Hypothesis
     status: HypothesisStatus = "proposed"
     reason: str = ""
+    abandoned: str = ""
+    """Why whoever proposed it gave it up. This says nothing about its status."""
+
+
+# --- What the agent concludes ---
+
+
+class DiagnosisClaim(Record):
+    """What the model says at the end. It has no field for the outcome."""
+
+    conclusion: Literal["diagnosis", "no_diagnosis", "blocked"]
+    hypothesis_id: Identifier | None = None
+    explanation: Text
+    evidence: tuple[str, ...] = ()
+    """Ids of experiments and saved outputs."""
+
+
+DiagnosisOutcome = Literal[
+    "intervention_validated", "evidence_supported", "inconclusive", "blocked",
+    "budget_exhausted", "cancelled", "error",
+]  # fmt: skip
+
+
+class Diagnosis(Record):
+    outcome: DiagnosisOutcome
+    """Ours, from the experiments."""
+    reason: str
+    claim: DiagnosisClaim | None = None
+    """The model's own words. None if it never made a claim that we accepted."""
+
+
+class AgentBudget(Record):
+    max_rounds: int = Field(default=6, gt=0)
+    """Rounds of experiments. Those of one round run at the same time."""
+    max_turns: int = Field(default=30, gt=0)
+    """Replies of the model."""
+
+
+class AgentUsage(Record):
+    model: dict[str, JsonValue] = {}
+    turns: int = 0
+    rounds: int = 0
+    files_read: int = 0
+    refused_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    shortened: int = 0
+    """Tool replies that were cut, or removed later to make room in the context."""
+    model_seconds: float = 0
+    seconds: float = 0
 
 
 # --- Repairs and their verification ---
@@ -621,9 +671,23 @@ class Investigation(Record):
     experiments: tuple[ExperimentState, ...] = ()
     experiments_note: str = ""
     """Why the experiments stopped early, if they did."""
+    diagnosis: Diagnosis | None = None
+    agent: AgentUsage | None = None
+    """Both only if a model investigated."""
     baseline: RegressionBaseline | None = None
     repairs: tuple[RepairState, ...] = ()
     repairs_note: str = ""
     """Why no repair was verified, if there were some."""
     conclusion: Conclusion | None = None
     """None if it is still running, or was killed."""
+
+
+def reasons(error: ValueError) -> str:
+    """What is wrong with some input, for whoever wrote it."""
+    if not hasattr(error, "errors"):
+        return str(error)
+    found = []
+    for part in error.errors():
+        place = ".".join(str(step) for step in part["loc"])
+        found.append(f"{place}: {part['msg']}" if place else str(part["msg"]))
+    return "; ".join(found[:5]).replace("Value error, ", "")

@@ -26,6 +26,7 @@ from newcomer.investigate.policy import Policy
 from newcomer.investigate.schemas import (
     Edit,
     Environment,
+    Execution,
     ExperimentBudget,
     ExperimentPlan,
     ExperimentResult,
@@ -135,6 +136,7 @@ def test_which_experiments_are_the_same() -> None:
     same = [
         (package("Flask_Login"), package("flask-login")),
         (variable("x", hypothesis="H1"), variable("x", hypothesis="H2")),
+        (variable("x", "passes"), variable("x", "original_failure")),
         (
             package("a", "1", {"kind": "variable", "name": "B", "value": "1"}),
             Proposal.model_validate(
@@ -156,7 +158,6 @@ def test_which_experiments_are_the_same() -> None:
     different = [
         variable("x"),
         variable("y"),
-        variable("x", "original_failure"),
         package("a"),
         package("a", "2"),
     ]
@@ -174,7 +175,14 @@ class FakeLaboratory(Laboratory):
     work: Work
 
     async def _perform(self, attempt: _Attempt) -> ExperimentResult:
-        await self.work(attempt.experiment.id)
+        name = attempt.experiment.id
+        await self.work(name)
+        output = self.recorder.store.save_output(self.recorder.id, f"{name}-target", "boom\n")
+        attempt.execution = Execution(
+            id=f"{name}-target", role="target", command="python app.py", exit_code=1, timed_out=False,
+            truncated=False, lines=1, seconds=0,
+        )  # fmt: skip
+        attempt.fingerprint = fingerprint(f"{name}-target", output, 1, truncated=False)
         return attempt.result("original_failure", "still there", "contradicted")
 
 
@@ -231,6 +239,29 @@ def test_everything_is_recorded_before_an_experiment_runs(store: EventStore) -> 
     asyncio.run(main())
 
 
+def test_the_same_change_runs_once_and_each_hypothesis_is_judged_by_its_own_prediction(
+    store: EventStore,
+) -> None:
+    ran = []
+
+    async def work(name: str) -> None:
+        ran.append(name)
+
+    async def main() -> list[ExperimentResult]:
+        lab = await laboratory(store, work, most=1)
+        first = await lab.run_round([variable("a"), variable("a", "original_failure", "H2")])
+        return [*first, *await lab.run_round([variable("a", "original_failure")])]
+
+    one, other, later = asyncio.run(main())
+    assert ran == ["exp1"], "sharing costs nothing from the budget either"
+    assert (one.prediction, other.prediction) == ("contradicted", "met")
+    assert (other.duplicate_of, other.outcome) == ("exp1", "original_failure")
+    assert other.fingerprint == one.fingerprint
+    # A prediction made after the result is known proves nothing.
+    assert (later.duplicate_of, later.prediction) == ("exp1", "undecided")
+    assert "was known before" in later.reason
+
+
 def test_duplicates_and_refused_experiments_never_run(store: EventStore) -> None:
     ran = []
 
@@ -241,9 +272,7 @@ def test_duplicates_and_refused_experiments_never_run(store: EventStore) -> None
         lab = await laboratory(store, work, most=3)
         edit = package("a").model_dump(mode="json")
         edit["action"]["changes"] = [{"kind": "edit", "path": "tests/a.py", "old": "x", "new": "y"}]
-        first = await lab.run_round(
-            [variable("a"), variable("a", hypothesis="H2"), Proposal.model_validate(edit)]
-        )
+        first = await lab.run_round([variable("a"), variable("a"), Proposal.model_validate(edit)])
         return [*first, *await lab.run_round([variable("a"), variable("b"), variable("c")])]
 
     results = asyncio.run(main())
