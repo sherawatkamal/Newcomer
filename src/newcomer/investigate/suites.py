@@ -368,8 +368,37 @@ def _unittest_totals(lines: list[str]) -> list[Totals]:
 # --- With and without the patch ---
 
 
+def _why_unnamed(suite: SuiteRun) -> str:
+    """Why its tests can't be told apart, whatever ran them. Empty if they can."""
+    if suite.level == "tests":
+        return ""
+    if suite.names_missing:
+        return suite.names_missing
+    if suite.level == "counts":
+        return "its output doesn't name every test"
+    return "its output doesn't say which tests ran"
+
+
+def _changed_places(before: SuiteRun, after: SuiteRun) -> str:
+    """A name that several tests share, if one of them may now fail in the place of another."""
+
+    def outcomes(suite: SuiteRun) -> dict[str, list[str]]:
+        found: dict[str, list[str]] = {}
+        for test in suite.tests:
+            found.setdefault(re.sub(r" #\d+$", "", test.name), []).append(test.outcome)
+        return found
+
+    now = outcomes(after)
+    for name, old in outcomes(before).items():
+        if len(set(old)) > 1 and "passed" in old and set(now.get(name, ["missing"])) != {"passed"}:
+            return name
+    return ""
+
+
 def compare_suites(before: SuiteRun, after: SuiteRun) -> SuiteComparison:
-    """What passed must still pass. What failed before may go on failing."""
+    """What passed must still pass. What failed before may go on failing. "kept" needs the name and the
+    outcome of every test, from whichever runner. Less than that can show a regression, but not that there
+    is none."""
 
     def result(
         kind: Literal["kept", "regressed", "unclear", "nothing_to_keep", "unproven"],
@@ -384,16 +413,16 @@ def compare_suites(before: SuiteRun, after: SuiteRun) -> SuiteComparison:
         return result("nothing_to_keep", f"It could not be used without the patch either: {before.problem}.")
     if after.problem:
         return result("unclear", f"With the patch, {after.problem}.")
-    unknown = before.names_missing or after.names_missing
+    unknown = _why_unnamed(before) or _why_unnamed(after)
+    one_by_one = "can't be compared one by one"
     if before.level == "exit_code":
         if before.exit_code != 0:
-            return result("nothing_to_keep", "It failed before, and doesn't say which parts passed.")
+            return result("unproven", f"It failed before too, and its tests {one_by_one}: {unknown}.")
         if after.exit_code != 0:
             return result("regressed", f"It passed before, and now fails with code {after.exit_code}.")
-        if unknown:
-            return result("unproven", f"It still ends with exit code 0, but {unknown}.")
         limit = "Only its exit code could be compared."
-        return result("kept", "It passed before and still does.", limits=(limit,))
+        reason = f"It still ends with exit code 0, but its tests {one_by_one}: {unknown}."
+        return result("unproven", reason, limits=(limit,))
     if after.level == "exit_code" or (before.level, after.level) == ("tests", "counts"):
         if after.exit_code != 0 and before.exit_code == 0:
             return result("regressed", f"It passed before, and now fails with code {after.exit_code}.")
@@ -437,7 +466,7 @@ def compare_suites(before: SuiteRun, after: SuiteRun) -> SuiteComparison:
     if unseen:
         limits.append(f"Failing now, in files that could not be loaded before: {', '.join(unseen[:5])}.")
     if not by_name:
-        limits.append("Its runner names only failing tests, so the others were compared by number.")
+        limits.append("Its output doesn't name every test, so those that pass were compared by number.")
     if any(re.search(r" #\d+$", name) for name in old):
         limits.append("Some tests share a name, so one could have replaced another.")
     if regressions:
@@ -452,8 +481,12 @@ def compare_suites(before: SuiteRun, after: SuiteRun) -> SuiteComparison:
         return result("unclear", f"A test that failed before is gone: {vanished[0]}.", **details)
     if not before.counts.passed:
         return result("nothing_to_keep", "No test passed before.", limits=tuple(limits), **details)
-    if not by_name and unknown:
-        reason = f"As many tests pass as before, but they can't be compared one by one: {unknown}."
+    if not by_name:
+        reason = f"Before, {before.counts.passed} tests passed, and now {after.counts.passed}. But they "
+        reason += f"{one_by_one}: {unknown}."
+        return result("unproven", reason, limits=tuple(limits), **details)
+    if name := _changed_places(before, after):
+        reason = f"Tests that share a name ended differently before, so they {one_by_one}: {name}."
         return result("unproven", reason, limits=tuple(limits), **details)
     reason = f"All {before.counts.passed} tests that passed before still pass."
     if before.counts.passed == 1:

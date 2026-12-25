@@ -9,6 +9,7 @@ dist/
 node_modules/
 *.log
 .DS_Store
+/newcomer.zip
 
 # Secrets. Never commit these.
 .env

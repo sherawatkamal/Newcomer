@@ -439,7 +439,7 @@ class Verifier:
             work.checks.append(Check(name="policy", result="failed", detail=detail))
             for violation in work.violations:
                 self.recorder.record("policy_violation", repair=name, violation=violation)
-        return decide(work.checks, before.record)
+        return decide(work.checks, before.record, work.suites)
 
     def _update_hypothesis(self, candidate: RepairCandidate, result: VerificationResult) -> None:
         name = candidate.proposal.hypothesis_id
@@ -449,7 +449,7 @@ class Verifier:
         status = next((state.status for state in known if state.hypothesis.id == name), None)
         verified = result.verdict == "verified"
         if status and status != "repair_verified" and (verified or status != "target_resolved"):
-            did = "made the failing command pass in a new container. Nothing showed if the rest still works."
+            did = "made the failing command pass in a new container. That the rest works isn't fully shown."
             if verified:
                 did = "met the contract in a new container."
             self.recorder.record(

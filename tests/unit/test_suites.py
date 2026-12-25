@@ -218,12 +218,15 @@ def test_a_failing_test_that_is_gone_is_not_repaired() -> None:
 
 def test_nothing_that_passed_gives_nothing_to_compare() -> None:
     assert compare_suites(suite(1, a="failed"), suite(a="passed")).result == "nothing_to_keep"
-    assert compare_suites(plain(1), plain(0)).result == "nothing_to_keep"
 
 
-def test_exit_codes_alone() -> None:
-    assert compare_suites(plain(0), plain(0)).result == "kept"
+def test_exit_codes_alone_show_a_regression_but_not_that_there_is_none() -> None:
+    same = compare_suites(plain(0), plain(0))
+    assert same.result == "unproven" and "can't be compared one by one" in same.reason
     assert compare_suites(plain(0), plain(1)).result == "regressed"
+    # Some of its tests may have passed before. Nobody knows.
+    assert compare_suites(plain(1), plain(0)).result == "unproven"
+    assert compare_suites(plain(1), plain(1)).result == "unproven"
     # Such as a limit on coverage: every test passes, and the command fails.
     assert compare_suites(suite(a="passed"), suite(1, a="passed")).result == "regressed"
 
@@ -244,4 +247,36 @@ def test_totals_find_one_repaired_and_another_broken() -> None:
 
     assert compare_suites(totals(5, "a"), totals(5, "b")).result == "regressed"
     assert compare_suites(totals(5, "a"), totals(4, "a")).result == "regressed"
-    assert compare_suites(totals(5, "a"), totals(5, "a")).result == "kept"
+    same = compare_suites(totals(5, "a"), totals(6))
+    assert same.result == "unproven" and "Before, 5 tests passed, and now 6" in same.reason
+    assert compare_suites(totals(0, "a"), totals(1)).result == "nothing_to_keep"
+    named = suite(1, a="failed", b="passed")
+    assert compare_suites(totals(1, "a"), named).result == "unproven", "names are needed on both sides"
+
+
+@pytest.mark.parametrize(
+    ("runner", "output"),
+    [
+        ("unittest", "Ran 7 tests in 0.1s\n\nOK"),
+        ("pytest", "7 passed in 0.10s"),  # its list of tests is missing
+        ("node", "ℹ tests 7\nℹ suites 0\nℹ pass 7\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0"),  # noqa: RUF001
+        ("mocha", "\n  7 passing (5ms)\n"),
+        ("another", "Tests: 7 passed, 7 total"),
+    ],
+)
+def test_every_runner_needs_names(runner: str, output: str) -> None:
+    run = read_suite(execution(0), output, None)
+    assert run.level != "tests" and compare_suites(run, run).result == "unproven"
+
+
+def test_tests_that_share_a_name_may_have_changed_places() -> None:
+    def twins(first: str, second: str) -> SuiteRun:
+        one = suite(a=first, b=second, c="passed")
+        tests = [t.model_copy(update={"name": n}) for t, n in zip(one.tests, ("a", "a #2", "c"), strict=True)]
+        return one.model_copy(update={"tests": tuple(tests), "exit_code": int("failed" in (first, second))})
+
+    before = twins("passed", "failed")
+    assert compare_suites(before, before).result == "unproven", "either of the two may fail now"
+    assert compare_suites(before, twins("passed", "passed")).result == "kept"
+    alike = twins("passed", "passed")
+    assert compare_suites(alike, alike).result == "kept"

@@ -4,6 +4,8 @@ import asyncio
 import hashlib
 from pathlib import Path
 
+import pytest
+
 from newcomer.investigate.report import exit_code
 from newcomer.investigate.reproduce import Request, reproduce
 from newcomer.investigate.schemas import Investigation, RepairBudget
@@ -53,10 +55,15 @@ def claim() -> Turn:
     )
 
 
-def _run(tmp_path: Path, model: FakeProvider, attempts: int = 3) -> tuple[Investigation, Path]:
+def _run(
+    tmp_path: Path, model: FakeProvider, attempts: int = 3, by_name: bool = False
+) -> tuple[Investigation, Path]:
+    """Compares the tests by number, as `unittest` doesn't name them, or by name with pytest."""
     root = make_repo(tmp_path / "prices", FILES)
     before = git(root, "status", "--porcelain")
-    request = Request(command=FAILING, setup=(), regression=("python -m unittest",))
+    setup = ("pip install pytest==8.4.2",) if by_name else ()
+    suite = "python -m pytest" if by_name else "python -m unittest"
+    request = Request(command=FAILING, setup=setup, regression=(suite,))
     with EventStore(tmp_path / "db") as store:
         found = asyncio.run(
             reproduce(
@@ -71,11 +78,16 @@ def _run(tmp_path: Path, model: FakeProvider, attempts: int = 3) -> tuple[Invest
     return found, root
 
 
-def test_validated_edits_are_verified_as_they_are(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("by_name", "outcome", "code"), [(True, "verified", 0), (False, "target_resolved", 3)]
+)
+def test_validated_edits_are_verified_as_they_are(
+    tmp_path: Path, by_name: bool, outcome: str, code: int
+) -> None:
     model = FakeProvider(suspect(), attempt("tax=0", "tax=1"), claim())
-    found, root = _run(tmp_path, model)
-    assert found.repair_outcome and found.repair_outcome.outcome == "verified", found.repair_outcome
-    assert exit_code(found) == 0
+    found, root = _run(tmp_path, model, by_name=by_name)
+    assert found.repair_outcome and found.repair_outcome.outcome == outcome, found.repair_outcome
+    assert exit_code(found) == code
     (state,) = found.repairs
     assert state.candidate.source == "experiment" and state.patch and state.result
     file = patches_folder(tmp_path / "db") / state.patch.file
@@ -85,7 +97,7 @@ def test_validated_edits_are_verified_as_they_are(tmp_path: Path) -> None:
 
 
 def test_a_regression_is_rejected_and_the_model_corrects_it(tmp_path: Path) -> None:
-    """The validated change passes the failing command, but breaks another test."""
+    """The validated change passes the failing command, but breaks another test, as the numbers show."""
     model = FakeProvider(
         suspect(),
         attempt("sum(prices) * tax", "sum(prices)"),
@@ -95,7 +107,8 @@ def test_a_regression_is_rejected_and_the_model_corrects_it(tmp_path: Path) -> N
     found, _ = _run(tmp_path, model)
     told = model.received[3]
     assert "RESULT OF fix1: rejected" in told and "test_with_tax" in told
-    assert [state.result.verdict for state in found.repairs if state.result] == ["rejected", "verified"]
+    verdicts = [state.result.verdict for state in found.repairs if state.result]
+    assert verdicts == ["rejected", "target_resolved"]
     assert found.repair_outcome and found.repair_outcome.candidate_id == "fix2"
 
 

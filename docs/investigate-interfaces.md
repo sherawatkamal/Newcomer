@@ -16,10 +16,11 @@ Decide with `outcome.verified`, never with a hypothesis, an exit code or the pre
 | `outcome.result` | `verified` | `needs_review` | Exit code | What to show |
 |---|---|---|---|---|
 | `verified` | true | false | 0 | Repair verified |
-| `target_resolved` | **false** | **true** | 3 | The failing command passes, but the patch may be wrong. Never show it as verified. |
+| `target_resolved` | **false** | **true** | 3 | The failing command passes, but that nothing else broke was shown only in part, or not at all. Never show it as verified. |
 | anything else | false | false | see below | No accepted repair |
 
-`outcome.headline` and `outcome.reason` are ready to show. "Verified" covers only the commands that ran, with the versions
+`outcome.headline` and `outcome.reason` are ready to show. If `outcome.note` isn't empty, show it too: the record was judged by an
+older rule. `verified` means that every test that passed before was compared by name. "Verified" covers only the commands that ran, with the versions
 that were installed. The limits are part of the result, in `conclusion.limits` and each repair's `result.limits`.
 
 Other values of `result`, by where the investigation ended:
@@ -109,6 +110,10 @@ An event has `investigation_id`, `seq`, `at` (UTC), `type` and `data`. `data` de
 | End | `repair_ended`, `finished` |
 | In all stages | `command_started`, `command_finished` |
 
+`model_retried` (`agent`, `turn`, `retry`, `most`, `reason`, `status`, `wait_seconds`) says that the model server failed and the request is sent
+again after that wait. `model_failed` (`agent`, `turn`, `attempts`, `reason`, `transient`) says that it was given up. `model_replied` has the server's
+own counts, `input_tokens` and `output_tokens`, and `estimated_tokens`, which we expected before.
+
 Other types exist for rare cases, such as limits and cancelled experiments. `finished` is always the last one, unless
 the process was killed. Events of parallel work are mixed: `data.run`, `data.experiment` and `data.repair` say what each belongs to.
 
@@ -123,7 +128,7 @@ for the same text. An unknown id is a `UserError`, and exit code 2.
 | Key | Content |
 |---|---|
 | `schema_version` | 1 |
-| `outcome` | `result`, `verified`, `needs_review`, `headline`, `reason`, `exit_code`, `candidate_id` |
+| `outcome` | `result`, `verified`, `needs_review`, `headline`, `reason`, `exit_code`, `candidate_id`, `note` |
 | `investigation` | The record: `contract`, `runs`, `hypotheses`, `experiments`, `diagnosis`, `agent`, `baseline`, `repairs`, `repair_outcome`, `repairer`, `conclusion` and more (`Investigation` in `schemas.py`) |
 | `events` | All events, as above |
 | `patches` | Candidate id to patch text, **redacted** |
@@ -145,11 +150,26 @@ Newcomer never applies a patch.
 
 ## Model usage
 
-`investigation.agent` (diagnosis) and `investigation.repairer` (repair) have the same fields: `model`, `turns`, `tool_calls`, `rounds`,
+`investigation.agent` (diagnosis) and `investigation.repairer` (repair) have the same fields: `model`, `turns`, `retries`, `tool_calls`, `rounds`,
 `interventions`, `observations`, `files_read`, `refused_calls`, `input_tokens`, `output_tokens`, `model_seconds`, `seconds`. Add both for the total.
 A `repairer` with 0 turns means that the validated change became the patch without the model. Local models have no price, so there is no cost.
 
 They are saved when each agent ends. Until then, `model_requested` events show that it is working.
+
+### Regression evidence
+
+Each repair's `result.suites` has one comparison for each command. Its `result` is `kept` (every test by name), `regressed`, `unclear`,
+`nothing_to_keep`, or `unproven`: no regression was seen, but the tests couldn't be compared one by one. `unproven` is partial evidence. Show its
+`reason` and the numbers in `before` and `after`. Its check in `result.checks` is `unavailable`, never `passed`.
+
+## Changed in stage 5.3
+
+Nothing was renamed or removed, and `schema_version` is still 1.
+
+- `verified` now needs every test by name, whatever the runner. With `unittest`, or a command that has only an exit code, the best result
+  is `target_resolved`. Comparisons that were `kept` for these are `unproven`. Saved records keep their result.
+- New fields: `outcome.note`, `retries` in the model usage, `estimated_tokens` in `model_replied`. New events: `model_retried`, `model_failed`.
+- Models that run in Ollama's cloud are refused with a `UserError` before anything is sent.
 
 ## Changed in stage 5.2
 

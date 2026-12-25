@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx2
 import pytest
 
 from newcomer.investigate import agent as agent_module
@@ -44,6 +45,8 @@ from newcomer.investigate.schemas import (
 )
 from newcomer.investigate.store import EventStore, read_investigation
 from newcomer.investigate.tool_loop import MAX_BAD_TURNS, essential, list_files
+from newcomer.models import openai_compatible
+from newcomer.models.openai_compatible import OpenAICompatibleProvider
 from newcomer.models.types import ModelError, ToolCall, Turn
 from newcomer.repo.frozen import freeze_repo
 from newcomer.sandbox.prepared import PreparedImage
@@ -160,8 +163,9 @@ def investigate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Inv
         wait: float = 0,
         cancel_after: float | None = None,
         broken: Exception | None = None,
+        provider: Any = None,
     ) -> Investigated:
-        model = FakeProvider(*replies)
+        model = provider or FakeProvider(*replies)
 
         @asynccontextmanager
         async def open_laboratory(
@@ -643,6 +647,95 @@ def test_a_model_that_breaks_is_not_an_answer(investigate: Investigate) -> None:
     done = investigate(suspect("H1", "H2"), _fails(ModelError("the server is gone")))
     assert done.diagnosis and done.diagnosis.outcome == "error"
     assert "the server is gone" in done.diagnosis.reason
+
+
+def _server(*answers: Turn | int, text: str = "no") -> tuple[OpenAICompatibleProvider, list[dict[str, Any]]]:
+    """The real client. Its server answers with these, a number being the status of an error."""
+    left, bodies = list(answers), list[dict[str, Any]]()
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(request.content))
+        one = left.pop(0)
+        if isinstance(one, int):
+            return httpx2.Response(one, text=text)
+        calls = [
+            {"id": f"{len(bodies)}-{n}", "function": {"name": c.name, "arguments": json.dumps(c.arguments)}}
+            for n, c in enumerate(one.tool_calls)
+        ]
+        reply = {"role": "assistant", "content": one.text, "tool_calls": calls}
+        usage = {"prompt_tokens": len(json.dumps(bodies[-1])) // 4, "completion_tokens": 10}
+        return httpx2.Response(200, json={"choices": [{"message": reply}], "usage": usage})
+
+    transport = httpx2.MockTransport(handle)
+    return OpenAICompatibleProvider(
+        "http://localhost:1/v1", "m", context_tokens=32768, reply_timeout_seconds=5, transport=transport
+    ), bodies
+
+
+@pytest.fixture
+def quick(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(openai_compatible, "RETRY_WAITS", (0.01, 0.01))
+
+
+SOLVED = (
+    suspect("H1", "H2"), 500, 503, together(change("H1", edit("SIZE = 1"))), 500, claim("H1", "exp1"),
+)  # fmt: skip
+
+
+@pytest.mark.usefixtures("quick")
+def test_an_investigation_survives_a_server_that_trips(investigate: Investigate, tmp_path: Path) -> None:
+    server, bodies = _server(*SOLVED, text="XML syntax error. token=ghp_" + "a1B2" * 9)
+    done = investigate(provider=server, table=FIXED)
+    assert done.diagnosis and done.diagnosis.outcome == "intervention_validated"
+    assert done.found.agent and (done.found.agent.turns, done.found.agent.retries) == (3, 3)
+    assert done.ran == ["exp1"] and len(bodies) == 6 and "model_failed" not in done.events
+    with EventStore(tmp_path / "db") as store:
+        retried = [event.data for event in store.events("inv") if event.type == "model_retried"]
+    assert [(r["turn"], r["retry"], r["most"], r["status"]) for r in retried] == [
+        (2, 1, 2, 500), (2, 2, 2, 503), (3, 1, 2, 500),
+    ]  # fmt: skip
+    assert "XML syntax error" in str(retried[0]["reason"]) and "ghp_a1B2" not in str(retried)
+    assert "reply 2, retry 1 of 2: The model server answered 500" in done.trace
+    assert "3 retries after server errors" in " ".join(done.screen.split())
+
+
+@pytest.mark.usefixtures("quick")
+@pytest.mark.parametrize(
+    ("answers", "attempts", "transient"), [((500, 500, 500), 3, True), ((400,), 1, False)]
+)
+def test_a_server_that_stays_broken_ends_it_with_the_reason(
+    investigate: Investigate, tmp_path: Path, answers: tuple[int, ...], attempts: int, transient: bool
+) -> None:
+    server, bodies = _server(*answers)
+    done = investigate(provider=server)
+    assert done.diagnosis and done.diagnosis.outcome == "error" and len(bodies) == attempts
+    assert f"answered {answers[0]}" in done.diagnosis.reason
+    with EventStore(tmp_path / "db") as store:
+        (failed,) = [event.data for event in store.events("inv") if event.type == "model_failed"]
+    assert (failed["attempts"], failed["transient"]) == (attempts, transient)
+
+
+@pytest.mark.usefixtures("quick")
+def test_retries_count_as_replies_in_the_budget(investigate: Investigate) -> None:
+    server, bodies = _server(500, 500)
+    done = investigate(provider=server, turns=2)
+    assert done.diagnosis and done.diagnosis.outcome == "budget_exhausted" and len(bodies) == 2
+    assert "All 2 replies of the model" in done.diagnosis.reason and "answered 500" in done.diagnosis.reason
+
+
+def test_the_time_limit_also_ends_the_wait_before_a_retry(investigate: Investigate) -> None:
+    server, bodies = _server(500)
+    done = investigate(provider=server, seconds=0.5)
+    assert done.diagnosis and done.diagnosis.outcome == "budget_exhausted" and len(bodies) == 1
+    assert "for the investigation were over" in done.diagnosis.reason
+    assert done.events.count("model_retried") == 1
+
+
+def test_cancelling_while_it_waits_for_a_retry(investigate: Investigate) -> None:
+    server, bodies = _server(500)
+    done = investigate(provider=server, cancel_after=0.5)
+    assert done.found.diagnosis and done.found.diagnosis.outcome == "cancelled" and len(bodies) == 1
+    assert done.found.agent and done.found.agent.retries == 1
 
 
 def test_a_broken_laboratory_is_not_an_answer(investigate: Investigate) -> None:

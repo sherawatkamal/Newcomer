@@ -4,7 +4,7 @@ import json
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from newcomer.models.types import ToolCall, ToolReply, ToolSpec, Turn
+from newcomer.models.types import Retry, ToolCall, ToolReply, ToolSpec, Turn
 from newcomer.sandbox.session import BackgroundProcess, ShellResult, ShellSession, UrlResponse
 
 Message = str | Sequence[ToolReply]
@@ -54,7 +54,12 @@ class FakeProvider:
         self.system = ""
 
     def start(
-        self, system: str, tools: Sequence[ToolSpec], *, history_tokens: int | None = None
+        self,
+        system: str,
+        tools: Sequence[ToolSpec],
+        *,
+        history_tokens: int | None = None,
+        on_retry: Callable[[Retry], None] | None = None,
     ) -> "FakeProvider":
         self.system = system
         return self

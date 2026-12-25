@@ -223,7 +223,7 @@ def test_a_regression_command_without_test_names(tmp_path: Path) -> None:
     ]
     case = with_repairs(repo, "python app.py", repairs, "--no-setup", "--check", "python app.py x")
     good, bad = verdicts(case.finish())
-    assert (good.verdict, bad.verdict, case.code) == ("verified", "rejected", 0)
+    assert (good.verdict, bad.verdict, case.code) == ("target_resolved", "rejected", 3)
     assert "Only its exit code could be compared." in good.limits
     assert "It passed before, and now fails with code 1" in bad.reason
 

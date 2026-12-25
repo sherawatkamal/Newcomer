@@ -524,6 +524,9 @@ class AgentBudget(Record):
 class AgentUsage(Record):
     model: dict[str, JsonValue] = {}
     turns: int = 0
+    retries: int = 0
+    """Requests that were sent again because the model server failed. They count as replies in the limit.
+    What the failed ones cost is unknown, because the server doesn't say."""
     tool_calls: int = 0
     rounds: int = 0
     interventions: int = 0
@@ -595,7 +598,7 @@ class RepairOutcome(Record):
     """How the autonomous repair ended. Ours, from the verdicts."""
 
     outcome: RepairEnd
-    """target_resolved: the failure is gone, but nothing could show whether something else broke."""
+    """target_resolved: the failure is gone, but it wasn't shown in full that nothing else broke."""
     reason: str
     candidate_id: str = ""
     """The accepted candidate."""
@@ -642,7 +645,7 @@ class SuiteRun(Record):
     problem: str = ""
     """Why it can't be used, such as too little memory."""
     names_missing: str = ""
-    """Why the tests can't be told apart, although the runner names them. Then nothing counts as kept."""
+    """Why the tests can't be told apart, although the runner names them."""
 
 
 class SuiteComparison(Record):
@@ -652,7 +655,8 @@ class SuiteComparison(Record):
     before: SuiteRun
     after: SuiteRun
     result: Literal["kept", "regressed", "unclear", "nothing_to_keep", "unproven"]
-    """unproven: no regression was seen, but the tests couldn't be compared one by one."""
+    """kept: every test by name. unproven: no regression was seen, but the tests couldn't be compared one by
+    one. Records from before that rule can have kept with only numbers or an exit code."""
     reason: str
     regressions: tuple[str, ...] = ()
     """Tests that passed before and don't now, or that fail and are new."""
@@ -737,6 +741,8 @@ class FinalOutcome(Record):
     exit_code: int | None
     candidate_id: str = ""
     """The accepted repair, if there is one."""
+    note: str = ""
+    """What to know about an older record: it was judged by the rules of its time, and isn't judged again."""
 
 
 class Listed(Record):

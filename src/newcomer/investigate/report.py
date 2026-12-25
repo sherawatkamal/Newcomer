@@ -74,6 +74,10 @@ DIAGNOSES: dict[DiagnosisOutcome, tuple[str, int]] = {
 }
 REPAIR_CODES: dict[RepairEnd, int] = {"cancelled": 130, "error": 2}
 """Without an accepted patch, if a model looked for one. Everything else is 1: the failure is still there."""
+OLDER_RULE = (
+    "Note: this was judged by an older rule. Its tests were compared only by number or by exit code, which "
+    "today gives target resolved, not verified."
+)
 MAX_TESTS = 5
 MAX_PATCH_LINES = 60
 
@@ -117,7 +121,7 @@ def final_outcome(investigation: Investigation) -> FinalOutcome:
         )
     result: str = conclusion.outcome
     headline, reason = HEADLINES[conclusion.outcome], conclusion.reason
-    accepted = ""
+    accepted = note = ""
     if diagnosis and conclusion.outcome == "reproduced":
         result, headline, reason = diagnosis.outcome, DIAGNOSES[diagnosis.outcome][0], diagnosis.reason
     if _no_repair(investigation):
@@ -128,6 +132,7 @@ def final_outcome(investigation: Investigation) -> FinalOutcome:
         which = f" ({best.candidate_id})" if len(investigation.repairs) > 1 else ""
         result, headline, reason = best.verdict, f"{VERDICTS[best.verdict][0]}{which}", best.reason
         accepted = best.candidate_id if best.verdict in ("verified", "target_resolved") else ""
+        note = OLDER_RULE if best.verdict == "verified" and not _by_todays_rule(best) else ""
     return FinalOutcome(
         result=result,
         verified=result == "verified",
@@ -136,7 +141,23 @@ def final_outcome(investigation: Investigation) -> FinalOutcome:
         reason=reason,
         exit_code=exit_code(investigation),
         candidate_id=accepted,
+        note=note,
     )
+
+
+def _by_todays_rule(result: VerificationResult) -> bool:
+    """Whether tests were compared by name. What is saved stays as it was judged."""
+    return all(
+        "tests" == suite.before.level == suite.after.level
+        for suite in result.suites
+        if suite.result == "kept" or suite.before.level == "exit_code"
+    )
+
+
+def _in_part(investigation: Investigation) -> bool:
+    """Whether the accepted repair has evidence that the rest still works, but not all of it."""
+    best = _best(investigation)
+    return bool(best and any(suite.result in ("kept", "unproven") for suite in best.suites))
 
 
 def history(store: EventStore) -> list[Listed]:
@@ -176,6 +197,8 @@ def render_terminal(
     ended = final_outcome(investigation)
     title = f"{ended.headline}. {ended.reason}" if ended.reason else ended.headline
     lines = ["", *textwrap.wrap(title, max(40, width - 1)), ""]
+    if ended.note:
+        lines += [*textwrap.wrap(ended.note, max(40, width - 1)), ""]
     if investigation.repair_outcome:
         lines += [*_stages(investigation, width), ""]
 
@@ -306,7 +329,10 @@ def _stages(investigation: Investigation, width: int) -> Iterator[str]:
     proposed = len(investigation.repairs)
     resolved = ended.outcome in ("verified", "target_resolved")
     verified = ended.outcome == "verified"
-    unknown = " (nothing that passed before could show it)" if resolved and not verified else ""
+    unknown = ""
+    if resolved and not verified:
+        partly = "shown only in part: see Before/now below"
+        unknown = f" ({partly if _in_part(investigation) else 'nothing that passed before could show it'})"
     contract = investigation.contract
     checks = len(contract.acceptance) if contract else 0
     supported = bool(diagnosis and diagnosis.outcome in ("intervention_validated", "evidence_supported"))
@@ -358,8 +384,9 @@ def _review(investigation: Investigation) -> str:
     checks = bool(contract and contract.acceptance)
     more = "" if checks else " To have the behavior that you expect checked as well, use --accept."
     if ended and ended.outcome == "target_resolved":
+        shown = "only part of the evidence shows" if _in_part(investigation) else "nothing showed"
         return (
-            "NEEDS YOUR REVIEW. The failing command passes, but nothing showed that the rest still works. "
+            f"NEEDS YOUR REVIEW. The failing command passes, but {shown} that the rest still works. "
             f"The patch may make the program do the wrong thing without an error.{more}"
         )
     return f"Please review it: tests can miss a mistake.{more}"
@@ -371,10 +398,11 @@ def _usage(usage: AgentUsage) -> str:
         rounds = (
             f"{usage.interventions} changes in {usage.rounds} rounds, {usage.observations} observations, "
         )
+    retries = f"{usage.retries} retries after server errors, " if usage.retries else ""
     return (
         f"{usage.model.get('model', 'unknown model')}: {usage.turns} replies, {rounds}"
-        f"{usage.refused_calls} refused calls, {usage.input_tokens} tokens read and {usage.output_tokens} "
-        f"written, {usage.model_seconds:.0f} of {usage.seconds:.0f} s in the model"
+        f"{retries}{usage.refused_calls} refused calls, {usage.input_tokens} tokens read and "
+        f"{usage.output_tokens} written, {usage.model_seconds:.0f} of {usage.seconds:.0f} s in the model"
     )
 
 
@@ -389,7 +417,7 @@ def _repair(state: RepairState, patches: Path | None) -> Iterator[tuple[str, str
         yield "", "-> unfinished"
         return
     yield "", f"-> {result.verdict.replace('_', ' ')}. {result.reason}"
-    marks = {"passed": "ok", "failed": "FAILED", "unclear": "unclear", "unavailable": "none"}
+    marks = {"passed": "ok", "failed": "FAILED", "unclear": "unclear", "unavailable": "not shown"}
     for check in result.checks:
         label = {"environment": "versions", "regression": "tests", "acceptance": "behavior"}.get(
             check.name, check.name
@@ -474,6 +502,10 @@ def _describe(event: Event) -> str:
             return f"{outcome}. {reason}"
         case "model_requested", {"turn": turn}:
             return f"reply {turn}"
+        case "model_retried", {"turn": turn, "retry": number, "most": most, "reason": reason}:
+            return f"reply {turn}, retry {number} of {most}: {reason}"
+        case "model_failed", {"turn": turn, "attempts": attempts, "reason": reason}:
+            return f"reply {turn}, after {attempts} attempts: {reason}"
         case "model_replied", {"turn": turn, "calls": calls, "seconds": seconds}:
             names = [str(c["name"]) for c in calls if isinstance(c, dict)] if isinstance(calls, list) else []
             return f"reply {turn}: {', '.join(names) or 'no tool call'}, {seconds} s"

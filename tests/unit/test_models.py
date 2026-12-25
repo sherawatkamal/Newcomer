@@ -7,9 +7,18 @@ import httpx2
 import pytest
 
 from newcomer.errors import UserError
+from newcomer.models import openai_compatible
 from newcomer.models.ollama import prepare_ollama
 from newcomer.models.openai_compatible import OpenAICompatibleProvider
-from newcomer.models.types import ContextFullError, ModelError, ToolReply, ToolSpec, Turn
+from newcomer.models.types import (
+    ContextFullError,
+    ModelError,
+    Retry,
+    ToolReply,
+    ToolSpec,
+    TransientModelError,
+    Turn,
+)
 
 TOOL = ToolSpec("look", "Looks.", {"type": "object", "properties": {}})
 
@@ -202,3 +211,187 @@ def test_a_limit_for_the_history_shortens_earlier() -> None:
     assert forgotten[:2] == ["call1", "call2"], "the oldest first"
     assert not {"call6", "call7", "call8"} & set(forgotten), "the latest stay"
     assert "SUMMARY1" in json.dumps(sent[-1]) and max(turn.input_tokens for turn in turns) < 4000
+
+
+# --- How full the conversation is ---
+
+
+class Reasoning:
+    """A server like Ollama: it counts the reasoning of a reply when it writes it, and leaves it out of the
+    next requests."""
+
+    def __init__(self, reasoning: int, *, keeps: bool = False) -> None:
+        self.reasoning, self.keeps = reasoning, keeps
+        self.sizes: list[int] = []
+
+    def __call__(self, body: dict[str, Any]) -> httpx2.Response:
+        sent = [{k: v for k, v in m.items() if self.keeps or k != "reasoning"} for m in body["messages"]]
+        self.sizes.append(len(json.dumps([sent, body.get("tools")])) // 4)
+        reply = {"role": "assistant", "content": "", "reasoning": "hm, " * self.reasoning}
+        reply["tool_calls"] = [  # type: ignore[assignment]
+            {"id": f"c{len(self.sizes)}", "function": {"name": "look", "arguments": "{}"}}
+        ]
+        usage = {"prompt_tokens": self.sizes[-1], "completion_tokens": self.reasoning + 20}
+        return httpx2.Response(
+            200, json={"choices": [{"message": reply, "finish_reason": "stop"}], "usage": usage}
+        )
+
+
+def talk(server: Reasoning, replies: int, size: int, **options: Any) -> list[Turn]:
+    async def go() -> list[Turn]:
+        conversation = provider(server).start("RULES", [TOOL], **options)
+        turns = [await conversation.send("hi")]
+        for number in range(1, replies):
+            turns.append(await conversation.send([ToolReply(f"c{number}", "x" * size, "short")]))
+        return turns
+
+    return asyncio.run(go())
+
+
+def test_reasoning_that_the_server_leaves_out_does_not_fill_the_conversation() -> None:
+    """A public project's run: 40,000 tokens of reasoning in all, but never 12,000 in one request."""
+    server = Reasoning(2000)
+    turns = talk(server, 20, 1500, history_tokens=6000)
+    assert sum(turn.output_tokens for turn in turns) > 32768 > 3 * max(server.sizes)
+    assert any(turn.shortened for turn in turns), "the estimate was wrong after shortening"
+
+
+def test_the_estimate_is_never_too_low() -> None:
+    """Whether or not the server sends the reasoning to the model again."""
+    for keeps in (False, True):
+        for turn in talk(Reasoning(300, keeps=keeps), 12, 3000, history_tokens=6000):
+            assert turn.input_tokens <= turn.estimated_tokens
+
+
+def test_a_conversation_that_is_really_full_still_ends() -> None:
+    server = Reasoning(4000, keeps=True)
+    with pytest.raises(ContextFullError, match=r"estimated at \d+, and 6000 are kept free .* counted \d+"):
+        talk(server, 20, 1500, history_tokens=6000)
+    assert max(server.sizes) + openai_compatible.MAX_REPLY_TOKENS <= 32768
+
+
+# --- Trying again ---
+
+BUSY = httpx2.Response(503, text="busy")
+
+
+def ask(
+    monkeypatch: pytest.MonkeyPatch, *answers: httpx2.Response | Exception, retry: bool = True
+) -> tuple[Any, list[Retry], list[dict[str, Any]]]:
+    monkeypatch.setattr(openai_compatible, "RETRY_WAITS", (0.01, 0.02))
+    left, retries, bodies = list(answers), list[Retry](), list[dict[str, Any]]()
+
+    def handle(body: dict[str, Any]) -> httpx2.Response:
+        bodies.append(body)
+        one = left.pop(0)
+        if isinstance(one, Exception):
+            raise one
+        return one
+
+    async def go() -> Any:
+        conversation = provider(handle).start("s", [], on_retry=retries.append if retry else None)
+        try:
+            return await conversation.send("hi")
+        except ModelError as error:
+            return error
+
+    result = asyncio.run(go())
+    assert len(bodies) == len(answers), "no more and no fewer requests than expected"
+    return result, retries, bodies
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx2.Response(500, text="XML syntax error"), BUSY, httpx2.Response(429),
+        httpx2.ConnectError("refused"), httpx2.ReadError("reset"), httpx2.ConnectTimeout("slow"),
+        httpx2.RemoteProtocolError("closed"),
+    ],
+)  # fmt: skip
+def test_a_failure_that_passes_is_tried_again(
+    monkeypatch: pytest.MonkeyPatch, failure: httpx2.Response | Exception
+) -> None:
+    turn, retries, bodies = ask(monkeypatch, failure, answer(100))
+    assert isinstance(turn, Turn) and turn.input_tokens == 100
+    assert [(r.number, r.most, r.wait_seconds) for r in retries] == [(1, 2, 0.01)]
+    assert retries[0].status == (failure.status_code if isinstance(failure, httpx2.Response) else None)
+    assert bodies[0] == bodies[1], "exactly the same request, so nothing is in the conversation twice"
+
+
+def test_there_are_at_most_two_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert openai_compatible.RETRY_WAITS == (2.0, 8.0)
+    error, retries, _ = ask(monkeypatch, BUSY, BUSY, BUSY)
+    assert isinstance(error, TransientModelError) and "503" in str(error)
+    assert [retry.number for retry in retries] == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx2.Response(400), httpx2.Response(401), httpx2.Response(404), httpx2.Response(501),
+        httpx2.Response(200, text="not JSON"), httpx2.Response(200, json={}), httpx2.ReadTimeout("slow"),
+    ],
+)  # fmt: skip
+def test_a_permanent_failure_is_not_tried_again(
+    monkeypatch: pytest.MonkeyPatch, failure: httpx2.Response | Exception
+) -> None:
+    error, retries, _ = ask(monkeypatch, failure)
+    assert isinstance(error, ModelError) and not isinstance(error, TransientModelError)
+    assert retries == []
+
+
+def test_a_permanent_failure_after_a_transient_one_ends_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    error, retries, _ = ask(monkeypatch, BUSY, httpx2.Response(400, text="too long"))
+    assert "400" in str(error) and len(retries) == 1
+
+
+def test_nothing_is_tried_again_unless_someone_records_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """README mode has no events for it, so it works as before."""
+    error, _, _ = ask(monkeypatch, BUSY, retry=False)
+    assert isinstance(error, TransientModelError)
+
+
+# --- Models that don't run here ---
+
+
+def test_cloud_models_are_refused_by_name_before_any_request() -> None:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError("nothing may be sent")
+
+    for name in ("gemma4:cloud", "gemma4:31b-cloud", "Gemma4:CLOUD "):
+        with pytest.raises(UserError, match="runs in Ollama's cloud"):
+            asyncio.run(
+                prepare_ollama("http://localhost:1/v1", name, 9, lambda _: None, httpx2.MockTransport(handle))
+            )
+
+
+def test_a_model_that_stands_for_a_remote_one_is_refused() -> None:
+    asked = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        asked.append(request.url.path)
+        remote = {"remote_host": "https://ollama.com:443", "remote_model": "big", "capabilities": ["tools"]}
+        return httpx2.Response(200, json=remote if request.url.path == "/api/show" else {})
+
+    with pytest.raises(UserError, match="runs in Ollama's cloud"):
+        asyncio.run(
+            prepare_ollama("http://localhost:1/v1", "mine", 9, lambda _: None, httpx2.MockTransport(handle))
+        )
+    assert "/api/create" not in asked and "/api/generate" not in asked
+
+
+@pytest.mark.parametrize(("disabled", "told"), [(True, False), (False, True), (None, False)])
+def test_it_says_if_the_cloud_features_are_on(disabled: bool | None, told: bool) -> None:
+    transport, _ = ollama(32768)
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/api/status":
+            state = {"cloud": {"disabled": disabled, "source": "env"}}
+            return httpx2.Response(404) if disabled is None else httpx2.Response(200, json=state)
+        return transport.handler(request)  # type: ignore[return-value]
+
+    log: list[str] = []
+    asyncio.run(
+        prepare_ollama("http://localhost:1/v1", "my-cloud", 32768, log.append, httpx2.MockTransport(handle))
+    )
+    assert any("OLLAMA_NO_CLOUD=1" in line for line in log) is told

@@ -200,8 +200,8 @@ def _parser() -> argparse.ArgumentParser:
         "files are never changed: you get a patch.",
         epilog="Exit codes: 0 a repair was verified, 1 the failure was reproduced (no repair, or it was "
         "rejected; with --diagnose, a cause was found), "
-        "2 error, 3 the failing command passes with the patch, but no tests could show that the rest still "
-        "works, so the patch may be wrong and needs your review, 4 blocked, "
+        "2 error, 3 the failing command passes with the patch, but it wasn't shown test by test that the "
+        "rest still works, so the patch may be wrong and needs your review, 4 blocked, "
         "5 not reproduced, no cause found or no clear answer, 130 stopped with Ctrl+C.",
         allow_abbrev=False,
     )

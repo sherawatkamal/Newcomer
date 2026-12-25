@@ -57,8 +57,9 @@ Stages 0 to 8 are in the plan. Stages 0 (foundations), 1 (reproduce), 2 (experim
 3 (verify) are done, and call no model. Stage 4 (the Diagnostic Agent) is done. Stage 5 (the Repairer)
 is done. Stage 5.1 (reliability) is done: on five public projects, 3 of 4 accepted patches were right and
 none was `verified` (`docs/evaluations/stage51-real/results.md`). Stage 5.2 (Mocha, reading, demos,
-interfaces) is built and waits for review: 0 of 3 new projects repaired (`docs/evaluations/stage52-real/results.md`). Don't extend the engine
-or tune the prompts before that.
+interfaces) is done: 0 of 3 new projects repaired (`docs/evaluations/stage52-real/results.md`). Stage 5.3 (stabilization) fixed
+its two bugs and made the rule for `verified` the same for all test runners. **The core feature scope is frozen
+since then:** fix defects, but don't extend the engine or tune prompts.
 
 - `newcomer investigate <path> --command "..."` runs the contract in two new containers.
   `--show ID` shows a saved investigation, `--list` all of them, and `--json` works with both.
@@ -94,12 +95,16 @@ or tune the prompts before that.
   they did before, shown to an agent only after one rejected a patch. A file that only they name is protected.
 - An observation with `builds_on` sees those changes. Without it, it sees the original project.
 - Mocha's tests count by name only if its indentation, totals and list of failures agree. Otherwise
-  `names_missing` is set and the best verdict is `target_resolved`. Other runners without names (`unittest`,
-  plain exit codes) can still be `verified`.
+  `names_missing` is set.
+- `verified` needs every test by name, from every command that ran tests. `compare_suites()` gives `unproven` for
+  anything less (`unittest`, exit codes), and then `decide()` gives at most `target_resolved`. A regression that
+  numbers show is still rejected. Records are never judged again: `FinalOutcome.note` marks older ones.
 - `tool_loop.py` widens short reads to the whole function (`regions.py`), refuses many reads in a row without a
   search or an experiment, and refuses to page through lock files. Search shows a package's whole entry.
-- Known bugs, found by the 5.2 evaluation and not fixed: after shortening, `_estimate()` in `openai_compatible.py` counts
-  reasoning that the server drops, so a conversation can seem full; and one HTTP 500 of the model server ends a run.
+- `openai_compatible.py` estimates only text that the server hasn't counted yet. Never estimate from the size of
+  a reply: it holds reasoning that the server may leave out.
+- Failures of the model server that may pass (`TransientModelError`) are retried at most twice, only for the agents of
+  `investigate`, which record each retry. README mode passes no `on_retry`, so nothing is sent again there.
 - `tests/live/real.py` runs the cases of `docs/evaluations/STAGE/cases.json` and grades them later with
   `grading.json`, which no agent may see. `tests/live/demo.py` makes the examples in `docs/demos/`.
 - `tests/live/investigate.py` evaluates the agent on the broken repos, with `--fix` the repair too. Its rubric is written before the
@@ -252,7 +257,9 @@ silent for 8 seconds is stopped. The agent is told to use
 - `--seed` (default 1) is sent with every request and recorded in the run's log.
   It doesn't make runs repeatable: Ollama 0.40.25 ignored it for qwen3.5:9b on a
   Mac, giving different answers for the same seed.
-- Built so far: only Ollama and other servers on this computer.
+- Built so far: only Ollama and other servers on this computer. `ollama.py` refuses models that run in Ollama's
+  cloud (by name, `remote_host` or `remote_model`). That a server on this computer passes nothing on can't be
+  shown, so never claim that inference is guaranteed to be local.
 - Ollama's OpenAI-compatible API can't set the context window, and its default
   can silently cut off long conversations. So `ollama.py` creates a copy of the
   model's settings with 32K, and checks that it is in effect.

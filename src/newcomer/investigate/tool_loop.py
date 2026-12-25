@@ -18,7 +18,16 @@ from newcomer.investigate.experiments import MANIFESTS, Baseline
 from newcomer.investigate.regions import LOCK_FILES, is_header, lock_entries, outline, widened
 from newcomer.investigate.schemas import AgentUsage, Edit, Environment, Run
 from newcomer.investigate.store import find_output, output_names
-from newcomer.models.types import Provider, ToolCall, ToolReply, ToolSpec
+from newcomer.models.types import (
+    ContextFullError,
+    ModelError,
+    Provider,
+    Retry,
+    ToolCall,
+    ToolReply,
+    ToolSpec,
+    TransientModelError,
+)
 from newcomer.repo.frozen import FrozenRepo
 
 MAX_FILE_BYTES = 1_000_000
@@ -47,7 +56,7 @@ HISTORY_TOKENS = 12_000
 
 
 COUNTED = (
-    "turns", "tool_calls", "rounds", "interventions", "observations", "repeated", "files_read",
+    "turns", "retries", "tool_calls", "rounds", "interventions", "observations", "repeated", "files_read",
     "refused_calls", "input_tokens", "output_tokens", "shortened",
 )  # fmt: skip
 
@@ -55,6 +64,7 @@ COUNTED = (
 @dataclass
 class Usage:
     turns: int = 0
+    retries: int = 0
     tool_calls: int = 0
     rounds: int = 0
     interventions: int = 0
@@ -122,7 +132,9 @@ class ToolLoop:
 
     async def converse(self) -> None:
         """Until a tool sets `ended`, or a limit stops it."""
-        conversation = self.provider.start(self.system, self.tools, history_tokens=HISTORY_TOKENS)
+        conversation = self.provider.start(
+            self.system, self.tools, history_tokens=HISTORY_TOKENS, on_retry=self._retrying
+        )
         message: str | list[ToolReply] = self._first_message()
         bad_turns = 0
         while not self.ended:
@@ -131,9 +143,21 @@ class ToolLoop:
             turn_number = self.usage.turns
             sent = message if isinstance(message, str) else [reply.content for reply in message]
             self.recorder.record("model_requested", agent=self.who, turn=turn_number, message=sent)
-            started = time.monotonic()
+            started, retries = time.monotonic(), self.usage.retries
             try:
                 turn = await conversation.send(message)
+            except ContextFullError:
+                raise
+            except ModelError as error:
+                self.recorder.record(
+                    "model_failed",
+                    agent=self.who,
+                    turn=turn_number,
+                    reason=str(error),
+                    transient=isinstance(error, TransientModelError),
+                    attempts=1 + self.usage.retries - retries,
+                )
+                raise
             finally:
                 seconds = time.monotonic() - started
                 self.usage.model_seconds += seconds
@@ -150,6 +174,7 @@ class ToolLoop:
                 stop=turn.stop,
                 input_tokens=turn.input_tokens,
                 output_tokens=turn.output_tokens,
+                estimated_tokens=turn.estimated_tokens,
                 shortened=turn.shortened,
                 seconds=round(seconds, 1),
             )
@@ -167,15 +192,34 @@ class ToolLoop:
             if not self.ended and bad_turns >= MAX_BAD_TURNS:
                 raise Stopped("error", f"The model made no usable tool call in {bad_turns} replies in a row.")
 
-    def _check_limits(self) -> None:
+    def _retrying(self, retry: Retry) -> None:
+        """Before a failed request is sent again. The time limit also covers the wait."""
+        self._check_limits(f" The last request failed: {retry.reason}")
+        self.usage.retries += 1
+        self.recorder.record(
+            "model_retried",
+            agent=self.who,
+            turn=self.usage.turns,
+            retry=retry.number,
+            most=retry.most,
+            reason=retry.reason,
+            status=retry.status,
+            wait_seconds=retry.wait_seconds,
+        )
+        self.log(
+            f"{self.who}: {retry.reason.rstrip()} Trying again in {retry.wait_seconds:g} s "
+            f"({retry.number} of {retry.most})"
+        )
+
+    def _check_limits(self, note: str = "") -> None:
         usage = self.usage
         for used, most, what in (
-            (usage.turns, self.max_turns, "replies of the model"),
+            (usage.turns + usage.retries, self.max_turns, "replies of the model"),
             (usage.tool_calls, self.max_tool_calls, "tool calls"),
             (usage.input_tokens + usage.output_tokens, self.max_tokens, "tokens"),
         ):
             if used >= most:
-                raise Stopped("budget_exhausted", f"All {most} {what} of the budget were used.")
+                raise Stopped("budget_exhausted", f"All {most} {what} of the budget were used.{note}")
 
     def _forget(self, calls: Sequence[str]) -> None:
         """What the model can no longer see, it may ask for again."""
