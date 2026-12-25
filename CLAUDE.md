@@ -334,6 +334,7 @@ uv run pytest tests/docker    # real containers, no model calls; run the
 uv run python -m tests.live   # sample repos with the real model; only when asked
 uv run python -m tests.live.investigate FOLDER   # the same for investigate; only when asked
 (cd dashboard && npm run lint && npm test && npm run build)   # the pages; before uv build
+(cd website && npm run lint && npm test && npm run build)     # the public site; see website/README.md
 uv build                      # wheel and sdist in dist/
 ```
 

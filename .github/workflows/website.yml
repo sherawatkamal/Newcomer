@@ -4,7 +4,7 @@ name: Website
 
 on:
   pull_request:
-    paths: ["website/**", ".github/workflows/website.yml"]
+    paths: ["website/**", "docs/demos/**", "tools/web_licenses.py", ".github/workflows/website.yml"]
   workflow_dispatch:
     inputs:
       deploy:
@@ -22,8 +22,10 @@ jobs:
       run:
         working-directory: website
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -35,8 +37,11 @@ jobs:
         env:
           # The site offers the source only if it is really here, and public.
           VITE_SOURCE_PUBLISHED: ${{ !github.event.repository.private && hashFiles('src/newcomer/cli.py') != '' }}
+      - name: Pass on the licenses of what the pages contain
+        working-directory: .
+        run: python3 -m tools.web_licenses website
       - if: inputs.deploy
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: website/dist
 
@@ -55,4 +60,4 @@ jobs:
       cancel-in-progress: false
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -103,5 +103,8 @@ match the repository's name exactly, capital letters included.
 The site that is online now is served from the `gh-pages` branch. Changing the source to GitHub Actions takes it over from
 there, so keep that branch: it is the way back.
 
+The workflow also puts `THIRD_PARTY_LICENSES.txt` into the site, for the packages and fonts that it contains
+(`python -m tools.web_licenses website`, in the root of the repository).
+
 Search engines read `robots.txt` only at the root of a host, so the copy below `/Newcomer/` has no effect
 there. Give them the address of `sitemap.xml` directly, for example in Google Search Console.

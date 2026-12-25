@@ -4,13 +4,13 @@ Newcomer's own code is under the [Apache License 2.0](LICENSE). This file covers
 of other projects.
 
 **What it is.** To show its results honestly, the repository keeps patches, reports and records of runs on public
-projects, in `docs/evaluations/` and `docs/demos/`. Test output of some is in `tests/unit/suite_outputs/`. They
+projects, in `docs/evaluations/` and `docs/demos/`. The website shows three of them, in `website/src/data/`. Test output of some is in `tests/unit/suite_outputs/`. They
 contain parts of those projects' source code and output, which stay under those projects' licenses, below. None of it
 is in the Python package. The projects have nothing to do with Newcomer and don't endorse it.
 
 **What it isn't.** Newcomer's dependencies are not in the repository. Installers fetch them under their own
 licenses. The built pages of the dashboard do contain other packages and fonts, and the Python package has their licenses
-in `newcomer/web/static/THIRD_PARTY_LICENSES.txt`. The sample projects in `fixtures/` and `fixtures-investigate/`
+in `newcomer/web/static/THIRD_PARTY_LICENSES.txt`. The published website has such a file too. The sample projects in `fixtures/` and `fixtures-investigate/`
 were written for Newcomer.
 
 | Project | Commit | License |

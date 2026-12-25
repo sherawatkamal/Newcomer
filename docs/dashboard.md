@@ -5,13 +5,14 @@ same engine, limits and database as `newcomer investigate`, so investigations fr
 
 ## Use it
 
+From a copy of the repository:
+
 ```
-pip install 'newcomer[web]'     # or: uvx --from 'newcomer[web]' newcomer serve
-newcomer serve
+(cd dashboard && npm ci && npm run build)   # once, to build the pages
+uv run --extra web newcomer serve
 ```
 
-This needs a version of the package with the dashboard in it. Until one is published, see
-[Develop](#develop).
+Once the package is on PyPI, `pip install 'newcomer[web]'` and `newcomer serve` will be enough. It isn't there yet.
 
 The browser opens by itself. The printed link gives access until the server stops. Ctrl+C stops a running
 investigation, removes its containers, and then ends the server.
