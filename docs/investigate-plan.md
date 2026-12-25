@@ -7,7 +7,7 @@ an evidence report and a trace.
 
 This is a second mode. README testing (`newcomer <path>`) keeps working as it does.
 
-**Status:** Stages 0 and 1 are done.
+**Status:** Stages 0, 1 and 2 are done.
 
 ## Decisions
 
@@ -101,6 +101,29 @@ Only code changes a status. An invalid or broken experiment changes nothing.
   a runtime version), followed by the frozen failing command, run by the
   controller. Free commands are for observation only, and can at most support a
   hypothesis.
+- **A control run** comes first: the failing command in the prepared image without any
+  change. If it passes or fails differently there, no experiment runs.
+- A changed runtime or list of dependencies has an effect only after the setup ran
+  again, so the controller repeats it. It also checks that the new version is in use.
+
+What the failing command did after a change, decided by code:
+
+| Outcome | Meaning |
+|---|---|
+| `target_passes` | Evidence for the hypothesis. Not a verified repair. |
+| `original_failure` | The fingerprints are the `same` |
+| `different_failure` | May be progress or may hide the original failure. Never a repair. |
+| `insufficient_evidence` | The comparison is `uncertain` |
+| `observed` | An observation, which has no failing command to judge |
+| `not_applied`, `timed_out`, `resource_limit`, `invalid`, `infrastructure_error`, `budget_exhausted`, `duplicate`, `cancelled` | Say nothing about the hypothesis |
+
+A prediction is `contradicted` only by what is certain: the original failure is there
+although it should be gone, or the command passes although it should fail as before. A
+different failure leaves it `undecided`. A hypothesis's status is computed from all its
+experiments together, so the order in which they finish doesn't matter.
+
+Limits, each with a flag: number of experiments, time for each change or observation, and
+time for everything after the reproduction. The failing command keeps the contract's limit.
 
 ### Policy, for experiments and patches alike
 
@@ -115,6 +138,16 @@ that configure tests.
 3. Model-written commands and edits are never applied on the host. The host only
    checks them as data. Edits are applied, and the patch made, in a container where
    none of the repo's code has run.
+
+Files are read from outside the container too. `docker diff` alone isn't enough: when a
+folder is replaced by a link, it lists the folder as changed and says nothing about the
+files in it. Before the failing command runs, the shell's functions and variables are
+compared as well, because one could replace the command.
+
+Not detected: a file that is changed and changed back, a changed test runner or other
+program outside the repo, processes left behind by an installer, and code that fakes its
+own output or exit code. A script that the contract runs with `python` or `node` is not
+protected, because it may be the program that needs the repair.
 
 These rules make cheating harder and visible. They are not a security guarantee: code
 under test controls its own process and could fake its output.

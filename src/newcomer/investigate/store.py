@@ -18,6 +18,8 @@ from newcomer.investigate.schemas import (
     Environment,
     Event,
     Execution,
+    ExperimentResult,
+    Hypothesis,
     Investigation,
     RepoProfile,
     ReproductionSpec,
@@ -141,9 +143,14 @@ def read_investigation(store: EventStore, investigation_id: str) -> Investigatio
         raise UserError(f"There is no investigation {investigation_id}.")
     fields: dict[str, Any] = {"id": investigation_id, "created_at": events[0].at}
     runs: dict[int, dict[str, Any]] = {}
+    hypotheses: dict[str, dict[str, Any]] = {}
+    experiments: dict[str, dict[str, Any]] = {}
     for event in events:
         data: dict[str, Any] = dict(event.data)
         run = runs.setdefault(data["run"], {"number": data["run"]}) if "run" in data else {}
+        # The preparation and the control run have the same events, but aren't experiments.
+        if isinstance(name := data.get("experiment"), str):
+            run = experiments.get(name, {})
         match event.type:
             case "investigation_started":
                 fields |= {name: data[name] for name in ("repo", "snapshot_sha256", "notes")}
@@ -152,7 +159,7 @@ def read_investigation(store: EventStore, investigation_id: str) -> Investigatio
             case "contract_frozen":
                 fields["contract"] = ReproductionSpec.model_validate(data["contract"])
                 fields |= {"contract_sha256": data["sha256"], "given": data["given"]}
-            case "run_started":
+            case "run_started" | "experiment_started":
                 run["container"] = data["container"]
             case "command_finished":
                 run.setdefault("executions", []).append(Execution.model_validate(data["execution"]))
@@ -162,6 +169,23 @@ def read_investigation(store: EventStore, investigation_id: str) -> Investigatio
                 run |= {"fingerprint": data["fingerprint"], "expected": data["expected"]}
             case "run_finished":
                 run |= {"status": data["status"], "detail": data["detail"]}
+            case "environment_prepared":
+                fields["prepared_image_id"] = data["image_id"]
+            case "control_finished":
+                fields["control"] = data["fingerprint"]
+            case "experiments_stopped":
+                fields["experiments_note"] = data["reason"]
+            case "hypothesis_proposed":
+                hypothesis = Hypothesis.model_validate(data["hypothesis"])
+                hypotheses[hypothesis.id] = {"hypothesis": hypothesis}
+            case "hypothesis_status_updated":
+                hypotheses[data["hypothesis"]] |= {"status": data["status"], "reason": data["reason"]}
+            case "experiment_scheduled":
+                experiments[data["experiment"]["id"]] = {"experiment": data["experiment"]}
+            case "intervention_applied":
+                run.setdefault("applied", []).append(data["detail"])
+            case "experiment_completed" | "experiment_cancelled":
+                run["result"] = ExperimentResult.model_validate(data["result"])
             case "runs_compared":
                 fields["comparison"] = Comparison.model_validate(data["comparison"])
             case "finished":
@@ -169,4 +193,5 @@ def read_investigation(store: EventStore, investigation_id: str) -> Investigatio
     for run in runs.values():
         run.setdefault("status", "unfinished")
     fields["runs"] = [Run.model_validate(runs[number]) for number in sorted(runs)]
+    fields |= {"hypotheses": list(hypotheses.values()), "experiments": list(experiments.values())}
     return Investigation.model_validate(fields)

@@ -82,7 +82,8 @@ uv run newcomer path/to/repo --run "ls -la"
 
 ## Investigate a failing command
 
-> **Being built.** It can reproduce a failure, but not explain or repair it yet.
+> **Being built.** It can reproduce a failure and test your explanations for it, but it
+> can't come up with an explanation or a repair yet.
 
 ```sh
 uv run newcomer investigate path/to/repo --command "npm test" --expect "503 !== 500"
@@ -98,6 +99,41 @@ so that another error isn't mistaken for it.
 
 The exit code is 1 if the failure was reproduced, 5 if it wasn't or the answer isn't
 clear, 4 if something needed isn't available, and 2 for an error.
+
+### Test your explanations
+
+Write down what you think the cause is, what to change, and what you expect. For example,
+in `plan.json`:
+
+```json
+{
+  "hypotheses": [
+    { "id": "H1", "statement": "Werkzeug 3 is too new for Flask 2.0", "category": "dependency" }
+  ],
+  "experiments": [
+    {
+      "hypothesis_id": "H1",
+      "action": {
+        "kind": "intervene",
+        "changes": [{ "kind": "package", "language": "python", "name": "werkzeug", "version": "2.3.8" }]
+      },
+      "expectation": { "kind": "target", "result": "passes" }
+    }
+  ]
+}
+```
+
+```sh
+uv run newcomer investigate path/to/repo --command "python -m pytest" --experiments plan.json
+```
+
+Each experiment runs in a container of its own, two at a time if there is enough memory.
+Newcomer makes the change there, runs your command again and says what happened. A change
+can be a `package`, a `runtime` version, an environment `variable` or an `edit` of a file.
+Your own files are never changed.
+
+An experiment that changes your tests, their settings or CI files doesn't count. If a
+change makes the failure go away, that is evidence, not proof: another change might too.
 
 The results and the output of the commands are saved on your computer, in
 `~/.newcomer/investigations.db`. `--show` with an investigation's ID shows one again.

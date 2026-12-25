@@ -1,7 +1,7 @@
 """Decides how many containers may run at once, and never lets more than that run."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 
@@ -56,9 +56,15 @@ class SandboxSlots:
         self._free = asyncio.Semaphore(plan.slots)
 
     @asynccontextmanager
-    async def sandbox(self, image: str) -> AsyncIterator[DockerSandbox]:
-        """A new container, removed at the end. Its slot is free only once it is really gone."""
+    async def sandbox(
+        self, image: str, *, on_slot: Callable[[], None] = lambda: None
+    ) -> AsyncIterator[DockerSandbox]:
+        """A new container, removed at the end. Its slot is free only once it is really gone.
+
+        `on_slot` is called when the wait for a slot is over, before the container starts.
+        """
         async with self._free:
+            on_slot()
             sandbox = await create_sandbox(image, self.limits)
             try:
                 yield sandbox

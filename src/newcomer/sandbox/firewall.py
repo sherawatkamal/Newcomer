@@ -1,4 +1,5 @@
 import ipaddress
+from collections.abc import Sequence
 
 from newcomer.sandbox.docker_cli import docker_ok
 from newcomer.sandbox.image import firewall_tag
@@ -9,7 +10,7 @@ _PRIVATE_IPV4 = (
 )
 
 
-async def block_private_networks(container: str) -> None:
+async def block_private_networks(container: str, helper: str, labels: Sequence[str]) -> None:
     """Stops a container from reaching this computer and its local network.
 
     On Docker Desktop, host.docker.internal leads to services that listen only on
@@ -17,7 +18,8 @@ async def block_private_networks(container: str) -> None:
     shares the container's network. The container itself lacks the NET_ADMIN
     capability, so the repo's code can't remove them, even as root.
 
-    Call this before any of the repo's code is in the container.
+    Call this before any of the repo's code is in the container. If it fails, the caller
+    must remove the helper: docker may have created it without starting it.
     """
     resolv_conf = await docker_ok("exec", container, "cat", "/etc/resolv.conf")
     await docker_ok(
@@ -26,7 +28,7 @@ async def block_private_networks(container: str) -> None:
         "--cap-drop", "ALL", "--cap-add", "NET_ADMIN",
         "--security-opt", "no-new-privileges",
         "--memory", "64m",
-        "--label", "dev.newcomer.helper=1",
+        "--name", helper, *(f"--label={label}" for label in labels),
         firewall_tag(),
         "nft", "-f", "-",
         stdin=[firewall_rules(resolv_conf).encode()],

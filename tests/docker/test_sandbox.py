@@ -77,10 +77,11 @@ def test_container_is_removed_when_ctrl_c_is_pressed_repeatedly(repo: Path) -> N
 
 def test_ctrl_c_at_any_point_during_startup_leaves_nothing_behind(repo: Path) -> None:
     def ours() -> str:
+        # Also finds the helper that sets up the firewall.
         return docker("ps", "--all", "--quiet", "--filter", "label=dev.newcomer.sandbox")
 
     before = ours()
-    for delay in (0.15, 0.25, 0.35, 0.45, 0.6):
+    for delay in (0.15, 0.25, 0.35, 0.45, 0.5, 0.55, 0.6, 0.7):
         run = Cli(repo, "--run", "sleep 600")
         time.sleep(delay)
         run.signal_group(signal.SIGINT)

@@ -1,8 +1,11 @@
 """Helpers for the Docker tests of `newcomer investigate`."""
 
+import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
-from newcomer.investigate.schemas import Event, Investigation, Run
+from newcomer.investigate.schemas import Event, ExperimentResult, Investigation, Run
 from newcomer.investigate.store import EventStore, read_investigation
 from tests.helpers import Cli, container_exists
 
@@ -43,13 +46,79 @@ class Case:
         return result.stdout
 
     def containers(self) -> list[str]:
-        return [str(event.data["container"]) for event in self.events() if event.type == "run_started"]
+        """All of them: for runs, for preparing, for the control run and for experiments."""
+        return [str(event.data["container"]) for event in self.events() if "container" in event.data]
+
+    def image(self) -> str:
+        """The name of the prepared image."""
+        return next(str(e.data["image"]) for e in self.events() if e.type == "environment_prepared")
 
     def output(self, run: Run, execution: str) -> str:
+        return self.output_of(f"run{run.number}-{execution}")
+
+    def output_of(self, execution: str) -> str:
         with EventStore(self.database) as store:
-            text = store.output(self.id, f"run{run.number}-{execution}")
+            text = store.output(self.id, execution)
         assert text is not None
         return text
+
+
+Change = Mapping[str, str]
+
+
+def variable(name: str, value: str) -> Change:
+    return {"kind": "variable", "name": name, "value": value}
+
+
+def package(language: str, name: str, version: str) -> Change:
+    return {"kind": "package", "language": language, "name": name, "version": version}
+
+
+def runtime(language: str, version: str) -> Change:
+    return {"kind": "runtime", "language": language, "version": version}
+
+
+def edit(path: str, old: str, new: str) -> Change:
+    return {"kind": "edit", "path": path, "old": old, "new": new}
+
+
+def change(*changes: Change, expect: str = "passes", of: str = "H1") -> dict[str, Any]:
+    return {
+        "hypothesis_id": of,
+        "action": {"kind": "intervene", "changes": changes},
+        "expectation": {"kind": "target", "result": expect},
+    }
+
+
+def look(command: str, of: str = "H1", **expectation: Any) -> dict[str, Any]:
+    return {
+        "hypothesis_id": of,
+        "action": {"kind": "observe", "command": command},
+        "expectation": {"kind": "output", **expectation},
+    }
+
+
+def with_experiments(repo: Path, command: str, experiments: Sequence[Any], *args: str) -> Case:
+    """Two hypotheses, H1 and H2, and these experiments."""
+    plan = repo.parent / f"{repo.name}-plan.json"
+    hypotheses = [{"id": n, "statement": f"{n} is the cause", "category": "other"} for n in ("H1", "H2")]
+    plan.write_text(json.dumps({"hypotheses": hypotheses, "experiments": experiments}))
+    return Case(repo, "--command", command, "--experiments", str(plan), *args)
+
+
+def results(found: Investigation) -> list[ExperimentResult]:
+    assert found.experiments_note == ""
+    done = [state.result for state in found.experiments]
+    assert all(done)
+    return [result for result in done if result]
+
+
+def outcomes(found: Investigation) -> list[str]:
+    return [result.outcome for result in results(found)]
+
+
+def statuses(found: Investigation) -> list[str]:
+    return [state.status for state in found.hypotheses]
 
 
 def outcome(found: Investigation) -> str:

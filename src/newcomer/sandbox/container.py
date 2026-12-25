@@ -1,14 +1,20 @@
 import asyncio
+import contextlib
+import io
+import os
 import re
 import secrets
+import signal
+import tarfile
 import time
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Literal
 
 from newcomer.errors import UserError
 from newcomer.sandbox.docker_cli import Output, docker, docker_ok, uninterrupted
 from newcomer.sandbox.firewall import block_private_networks
-from newcomer.sandbox.types import ExecResult, OutputHandler, SandboxLimits
+from newcomer.sandbox.types import ExecResult, OutputHandler, SandboxLimits, StreamName
 
 LABEL = "dev.newcomer.sandbox"
 EXPIRES_LABEL = "dev.newcomer.expires"
@@ -26,17 +32,41 @@ PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "NO_PROXY", "ALL_PR
 """Docker copies these from the host's config unless they are set."""
 
 
+MAX_CHANGES_LENGTH = 30_000_000
+"""Characters of docker's list of changed files that we read."""
+
+
+@dataclass(frozen=True)
+class FileChange:
+    kind: Literal["A", "C", "D"]
+    """Added, changed (or only touched), deleted. Of a deleted folder, only the folder is listed."""
+    path: str
+
+
+@dataclass(frozen=True)
+class FileChanges:
+    changes: tuple[FileChange, ...]
+    complete: bool
+    """False if there were too many to read all."""
+
+
+@dataclass(frozen=True)
+class FileInContainer:
+    kind: Literal["file", "directory", "link", "other"]
+    content: bytes = b""
+
+
 async def create_sandbox(image: str, limits: SandboxLimits) -> "DockerSandbox":
     memory_mb = fit_memory(limits.memory_mb, await docker_memory())
     # We choose the name, so the container can be removed even if creating it
     # fails halfway and docker never tells us its id.
     sandbox = DockerSandbox(f"newcomer-{secrets.token_hex(6)}", limits)
-    expires = int(time.time()) + limits.lifetime_seconds
+    helper = f"{sandbox.name}-firewall"
+    labels = (f"{LABEL}=1", f"{EXPIRES_LABEL}={int(time.time()) + limits.lifetime_seconds}")
     options = [
         "--detach", "--rm", "--init", "--pull", "never",
         "--name", sandbox.name,
-        "--label", f"{LABEL}=1",
-        "--label", f"{EXPIRES_LABEL}={expires}",
+        *(f"--label={label}" for label in labels),
         "--cap-drop", "ALL",
         *(f"--cap-add={capability}" for capability in CAPABILITIES),
         "--security-opt", "no-new-privileges",
@@ -55,9 +85,14 @@ async def create_sandbox(image: str, limits: SandboxLimits) -> "DockerSandbox":
                 CREATE_TIMEOUT_SECONDS,
             )
         )
-        await block_private_networks(sandbox.name)
+        await uninterrupted(
+            asyncio.wait_for(block_private_networks(sandbox.name, helper, labels), CREATE_TIMEOUT_SECONDS)
+        )
     except BaseException:
-        await sandbox.dispose()
+        try:
+            await uninterrupted(_remove_container(helper))
+        finally:
+            await sandbox.dispose()
         raise
     return sandbox
 
@@ -129,6 +164,63 @@ class DockerSandbox:
             duration_seconds=time.monotonic() - started,
         )
 
+    async def changes(self) -> FileChanges:
+        """Every path that differs from the container's image. Docker itself tells us, from
+        outside, so nothing inside the container can change the answer."""
+        pieces: list[str] = []
+        length = 0
+
+        async def collect(text: str, stream: StreamName) -> None:
+            nonlocal length
+            length += len(text)
+            if stream == "stdout" and length <= MAX_CHANGES_LENGTH:
+                pieces.append(text)
+
+        result = await docker("diff", self.name, on_output=collect)
+        if result.exit_code != 0:
+            raise RuntimeError(f"docker diff failed: {result.output.stderr.strip()}")
+        return FileChanges(parse_changes("".join(pieces)), length <= MAX_CHANGES_LENGTH)
+
+    async def look_at(self, path: str, *, max_bytes: int = 5_000_000) -> FileInContainer | None:
+        """Reads one path from outside the container, without following a link at its end.
+
+        None if nothing is there. Folders come without their contents.
+        """
+        process = await asyncio.create_subprocess_exec(
+            "docker", "cp", f"{self.name}:{path}", "-",
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )  # fmt: skip
+        assert process.stdout and process.stderr
+        data = b""
+        try:
+            async with asyncio.timeout(30):
+                while len(data) <= max_bytes + 65536 and (chunk := await process.stdout.read(65536)):
+                    data += chunk
+                    if data[156:157] == b"5":  # tar's sign for a folder: its contents don't matter
+                        break
+                error = b"" if data else await process.stderr.read(10_000)
+        finally:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
+            await uninterrupted(process.communicate())
+        if not data:
+            if b"Could not find the file" in error:
+                return None
+            raise RuntimeError(f"docker cp failed: {error.decode('utf-8', 'replace').strip()}")
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
+            member = tar.next()
+            if member is None or member.isdir():
+                return FileInContainer("directory")
+            if member.issym():
+                return FileInContainer("link")
+            if not member.isreg():
+                return FileInContainer("other")
+            if member.size > max_bytes:
+                raise RuntimeError(f"{path} in the container is too large to read")
+            file = tar.extractfile(member)
+            return FileInContainer("file", file.read() if file else b"")
+
     async def dispose(self) -> None:
         if not self._disposed:
             await uninterrupted(_remove_container(self.name))
@@ -142,6 +234,22 @@ class DockerSandbox:
             text = size.output.stdout.strip()
             if text.isdigit() and int(text) > self._limits.disk_mb * 1024 * 1024:
                 return
+
+
+def parse_changes(listing: str) -> tuple[FileChange, ...]:
+    """Names may contain line breaks. A name that imitates an entry only adds one, and hides none."""
+    changes: list[FileChange] = []
+    for line in listing.removesuffix("\n").split("\n") if listing else ():
+        match line[:3]:
+            case "A /":
+                changes.append(FileChange("A", line[2:]))
+            case "C /":
+                changes.append(FileChange("C", line[2:]))
+            case "D /":
+                changes.append(FileChange("D", line[2:]))
+            case _ if changes:
+                changes[-1] = FileChange(changes[-1].kind, f"{changes[-1].path}\n{line}")
+    return tuple(changes)
 
 
 async def _remove_container(name: str) -> None:

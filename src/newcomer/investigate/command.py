@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 import shlex
 import shutil
 from collections.abc import Sequence
@@ -12,11 +13,12 @@ from newcomer.cli_common import (
     StopOnSignals,
     add_limits,
     positive_float,
+    positive_int,
 )
 from newcomer.errors import UserError
 from newcomer.investigate.report import EXIT_CODES, render_terminal, render_trace, to_json
 from newcomer.investigate.reproduce import Request, reproduce
-from newcomer.investigate.schemas import Investigation, ReproductionSpec
+from newcomer.investigate.schemas import ExperimentBudget, ExperimentPlan, Investigation, ReproductionSpec
 from newcomer.investigate.store import DEFAULT_PATH, EventStore, read_investigation
 from newcomer.redact import redact
 from newcomer.sandbox.types import SandboxLimits
@@ -56,14 +58,26 @@ async def _investigate(args: argparse.Namespace) -> int:
             timeout_seconds=request.timeout_seconds,
         )
     except ValueError as error:
-        reasons = [str(e["msg"]) for e in error.errors()] if hasattr(error, "errors") else [str(error)]
-        raise UserError("; ".join(reasons).replace("Value error, ", "")) from None
+        raise UserError(_reasons(error)) from None
+    plan = _read_plan(args.experiments) if args.experiments else None
+    budget = ExperimentBudget(
+        max_experiments=args.max_experiments,
+        command_seconds=args.experiment_timeout,
+        total_seconds=args.max_minutes * 60,
+    )
     limits = SandboxLimits(cpus=args.cpus, memory_mb=args.memory, processes=args.processes, disk_mb=args.disk)
     stop = StopOnSignals()
     try:
         with EventStore(args.database) as store:
             found = await reproduce(
-                args.path, request, store, limits=limits, log=lambda line: log(redact(line))
+                args.path,
+                request,
+                store,
+                limits=limits,
+                log=lambda line: log(redact(line)),
+                plan=plan,
+                budget=budget,
+                at_once=args.at_once,
             )
         await write_output(_terminal(found, args.database), "stdout")
     except asyncio.CancelledError:
@@ -92,6 +106,25 @@ async def _show(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_plan(path: Path) -> ExperimentPlan:
+    try:
+        return ExperimentPlan.model_validate(json.loads(path.read_text("utf-8")))
+    except OSError as error:
+        raise UserError(f"Can't read {path}: {error.strerror}") from None
+    except ValueError as error:
+        raise UserError(f"{path} is not a list of experiments: {_reasons(error)}") from None
+
+
+def _reasons(error: ValueError) -> str:
+    if not hasattr(error, "errors"):
+        return str(error)
+    reasons = []
+    for part in error.errors():
+        place = ".".join(str(step) for step in part["loc"])
+        reasons.append(f"{place}: {part['msg']}" if place else str(part["msg"]))
+    return "; ".join(reasons[:5]).replace("Value error, ", "")
+
+
 def _terminal(found: Investigation, database: Path) -> str:
     options = "" if database == DEFAULT_PATH else f" --database {shlex.quote(str(database))}"
     return render_terminal(found, shutil.get_terminal_size().columns, options=options)
@@ -101,7 +134,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="newcomer investigate",
         description="Runs a failing command twice, each time in a new container, and says whether it fails "
-        "there in the same way. No model is used. Finding the cause and repairing it are not built yet.",
+        "there in the same way. With --experiments, it then tries the changes in that file, each in a "
+        "container of its own. No model is used. Finding the cause and repairing it are not built yet.",
         epilog="Exit codes: 1 the failure was reproduced, 2 error, 4 blocked, "
         "5 not reproduced or no clear answer, 130 stopped with Ctrl+C.",
         allow_abbrev=False,
@@ -130,6 +164,40 @@ def _parser() -> argparse.ArgumentParser:
         type=positive_float,
         default=300.0,
         help="time limit for each command (default %(default)g)",
+    )
+    tests = parser.add_argument_group("experiments")
+    tests.add_argument(
+        "--experiments", metavar="FILE", type=Path, help="JSON file with hypotheses and experiments"
+    )
+    defaults = ExperimentBudget()
+    tests.add_argument(
+        "--at-once",
+        metavar="N",
+        type=positive_int,
+        default=2,
+        help="how many run at the same time, if there is enough memory (default %(default)s)",
+    )
+    tests.add_argument(
+        "--max-experiments",
+        metavar="N",
+        type=positive_int,
+        default=defaults.max_experiments,
+        help="default %(default)s",
+    )
+    tests.add_argument(
+        "--experiment-timeout",
+        metavar="SECONDS",
+        type=positive_float,
+        default=defaults.command_seconds,
+        help="time limit for each change or observation (default %(default)g); "
+        "the failing command keeps --timeout",
+    )
+    tests.add_argument(
+        "--max-minutes",
+        metavar="N",
+        type=positive_float,
+        default=defaults.total_seconds / 60,
+        help="time limit for all experiments together (default %(default)g)",
     )
     parser.add_argument("--show", metavar="ID", help="show a saved investigation again")
     parser.add_argument("--json", action="store_true", help="with --show: everything, as JSON")

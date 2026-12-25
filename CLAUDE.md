@@ -53,8 +53,8 @@ the other was `inconclusive`. Steps 5 and 6 are paused in favor of `investigate`
 
 ### `investigate`
 
-Stages 0 to 8 are in the plan. Stages 0 (foundations) and 1 (reproduce) are done.
-Stage 1 is fully deterministic: no model is called.
+Stages 0 to 8 are in the plan. Stages 0 (foundations), 1 (reproduce) and
+2 (experiments) are done. No model is called in any of them.
 
 - `newcomer investigate <path> --command "..."` runs the contract in two new containers.
   `--show ID` shows a saved investigation, and `--json` all of it.
@@ -62,6 +62,12 @@ Stage 1 is fully deterministic: no model is called.
   everything itself, and fingerprints are made from the saved text.
 - Its sample repos are in `fixtures-investigate/`, with the answers in
   `tests/broken_answers.py`. The rules for `fixtures/` apply to them too.
+- `--experiments FILE` runs hypotheses and experiments written by hand, as JSON
+  (`ExperimentPlan`). `experiments.py` runs them, `policy.py` says what they may not
+  change, and `evaluate.py` decides what they showed.
+- A proposal has no field for a status, a result, a limit or the failing command.
+- Read what must be trusted from outside the container: `DockerSandbox.changes()` and
+  `look_at()`.
 - After a failed command, check that the container still runs: if it is gone,
   Docker's exit code looks like the command's own.
 
@@ -265,8 +271,9 @@ silent for 8 seconds is stopped. The agent is told to use
 uv run mypy && uv run ruff check src/newcomer tests   # static checks
 uv run pytest                 # unit tests: free, no Docker
 uv run pytest tests/docker    # real containers, no model calls; run the
-                              # during_startup and kill_9 tests and
-                              # test_prepared.py by themselves
+                              # during_startup, kill_9, same_time and
+                              # after_the_other tests and test_prepared.py
+                              # by themselves
 uv run python -m tests.live   # sample repos with the real model; only when asked
 uv build                      # wheel and sdist in dist/
 ```

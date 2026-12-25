@@ -1,14 +1,14 @@
 """Runs the failing command twice, each time in a new container, and decides what that shows."""
 
 import asyncio
-import json
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
 
 from newcomer.errors import UserError
+from newcomer.investigate.commands import ContainerCommands, Recorder
+from newcomer.investigate.experiments import Baseline, run_plan
 from newcomer.investigate.fingerprint import compare, find_expected, fingerprint
 from newcomer.investigate.profile import profile_repo
 from newcomer.investigate.schemas import (
@@ -17,10 +17,11 @@ from newcomer.investigate.schemas import (
     Environment,
     Execution,
     ExpectedMatch,
+    ExperimentBudget,
+    ExperimentPlan,
     Fingerprint,
     Investigation,
     Outcome,
-    Record,
     RepoProfile,
     ReproductionSpec,
     Run,
@@ -32,8 +33,8 @@ from newcomer.sandbox.container import DockerSandbox
 from newcomer.sandbox.docker_cli import docker_ok
 from newcomer.sandbox.image import ensure_image
 from newcomer.sandbox.prepared import remove_leftovers
-from newcomer.sandbox.session import REPO_DIR, DiskLimitError, ShellSession
-from newcomer.sandbox.slots import SandboxSlots, open_slots
+from newcomer.sandbox.session import DiskLimitError
+from newcomer.sandbox.slots import DEFAULT_SLOTS, SandboxSlots, open_slots
 from newcomer.sandbox.types import SandboxLimits
 
 RUNS = 2
@@ -85,7 +86,11 @@ async def reproduce(
     *,
     limits: SandboxLimits,
     log: Callable[[str], None],
+    plan: ExperimentPlan | None = None,
+    budget: ExperimentBudget | None = None,
+    at_once: int = DEFAULT_SLOTS,
 ) -> Investigation:
+    """With a plan, its experiments run after the failure was reproduced. If it wasn't, they don't."""
     with freeze_repo(path) as repo:
         for warning in repo.warnings:
             log(f"Note: {warning}")
@@ -124,6 +129,19 @@ async def reproduce(
                 comparison = compare(one, two)
                 work.record("runs_compared", comparison=comparison)
             conclusion = conclude(contract, runs, comparison)
+            if plan and conclusion.outcome != "reproduced":
+                work.record("experiments_stopped", reason="The failure was not reproduced.")
+            elif plan:
+                original = next(run.fingerprint for run in runs if run.fingerprint)
+                await run_plan(
+                    plan,
+                    Baseline(repo, profile, contract, image_id, original),
+                    work.recorder,
+                    budget=budget or ExperimentBudget(),
+                    limits=limits,
+                    at_once=at_once,
+                    log=log,
+                )
         except asyncio.CancelledError:
             stopped = Conclusion(outcome="cancelled", reason="It was stopped before it finished.")
             work.record("finished", conclusion=stopped)
@@ -149,11 +167,9 @@ class _Reproduction:
     ) -> None:
         self.id = new_id()
         self.repo, self.profile, self.contract, self.image_id = repo, profile, contract, image_id
-        self.store, self.slots, self.log = store, slots, log
-
-    def record(self, kind: str, **data: Any) -> None:
-        plain = {k: v.model_dump(mode="json") if isinstance(v, Record) else v for k, v in data.items()}
-        self.store.append(self.id, kind, plain)
+        self.recorder = Recorder(store, self.id)
+        self.record = self.recorder.record
+        self.slots, self.log = slots, log
 
     async def run_all(self) -> list[Run]:
         # If one is stopped or breaks, the group also stops the other and waits for its cleanup.
@@ -180,24 +196,31 @@ class _Reproduction:
 class _OneRun:
     def __init__(self, whole: _Reproduction, number: int, sandbox: DockerSandbox) -> None:
         self.whole, self.number, self.sandbox = whole, number, sandbox
-        self.session = ShellSession(sandbox)
-        self.executions: list[Execution] = []
+        self.commands = ContainerCommands(
+            sandbox,
+            whole.contract,
+            whole.recorder,
+            owner={"run": number},
+            prefix=f"run{number}",
+            memory_mb=whole.slots.plan.memory_mb,
+            log=lambda line: whole.log(f"Run {number}: {line}"),
+        )
 
     async def work(self) -> Run:
-        contract = self.whole.contract
+        contract, commands = self.whole.contract, self.commands
         await self.sandbox.copy_in(self.whole.repo.tar())
-        await self.session.prepare_repo()
+        await commands.session.prepare_repo()
         for command in contract.setup:
-            execution, _ = await self._execute("setup", command)
+            execution, _ = await commands.run("setup", command)
             if execution.exit_code != 0:
-                await self._record_environment()
-                if killed := await self._out_of_memory():
+                await self._environment()
+                if killed := await commands.out_of_memory():
                     return self._result("resource_limit", killed)
                 status: RunStatus = "setup_timed_out" if execution.timed_out else "setup_failed"
                 return self._result(status, command)
-        environment = await self._record_environment()
+        environment = await self._environment()
 
-        execution, output = await self._execute("target", contract.command)
+        execution, output = await commands.run("target", contract.command)
         if execution.exit_code == 0:
             return self._result("passed", environment=environment)
         found = fingerprint(execution.id, output, execution.exit_code, truncated=execution.truncated)
@@ -205,6 +228,9 @@ class _OneRun:
         self.whole.record("failure_fingerprinted", run=self.number, fingerprint=found, expected=expected)
         status, detail = await self._classify(execution, found, expected)
         return self._result(status, detail, environment, found, expected)
+
+    async def _environment(self) -> Environment:
+        return await self.commands.environment(self.whole.profile, self.whole.image_id)
 
     def _result(
         self,
@@ -219,7 +245,7 @@ class _OneRun:
             container=self.sandbox.name,
             status=status,
             detail=detail,
-            executions=tuple(self.executions),
+            executions=tuple(self.commands.executions),
             environment=environment,
             fingerprint=found,
             expected=expected,
@@ -228,7 +254,7 @@ class _OneRun:
     async def _classify(
         self, execution: Execution, found: Fingerprint, expected: ExpectedMatch | None
     ) -> tuple[RunStatus, str]:
-        if killed := await self._out_of_memory():
+        if killed := await self.commands.out_of_memory():
             return "resource_limit", killed
         if execution.timed_out:
             return "timed_out", ""
@@ -239,100 +265,6 @@ class _OneRun:
             if program in shlex.split(execution.command, comments=True, posix=True)[:1]:
                 return "unavailable", f"{program} isn't installed"
         return "failed", ""
-
-    async def _execute(self, role: Any, command: str) -> tuple[Execution, str]:
-        contract = self.whole.contract
-        identifier = f"run{self.number}-{role}" + (f"{len(self.executions) + 1}" if role == "setup" else "")
-        self.whole.record("command_started", run=self.number, execution_id=identifier, command=command)
-        self.whole.log(f"Run {self.number}: {command}")
-        await self._enter_folder()
-        # Stopping a quiet server early would change the failure.
-        result = await self.session.run(command, timeout_seconds=contract.timeout_seconds, stop_servers=False)
-        if result.exit_code != 0:
-            await self._check_container()
-        output = self.whole.store.save_output(self.whole.id, identifier, result.output)
-        execution = Execution(
-            id=identifier,
-            role=role,
-            command=command,
-            exit_code=result.exit_code,
-            timed_out=result.exit_code is None,
-            truncated=result.truncated,
-            lines=output.count("\n") + 1 if output else 0,
-            seconds=round(result.seconds, 2),
-        )
-        self.executions.append(execution)
-        self.whole.record("command_finished", run=self.number, execution=execution)
-        return execution, output
-
-    async def _check_container(self) -> None:
-        """Without this, a container that stopped looks like a command that failed with code 137."""
-        answer = await self.sandbox.exec("echo here", timeout_seconds=20)
-        if answer.stdout.strip() != "here":
-            raise RuntimeError("the container stopped while a command was running")
-
-    async def _enter_folder(self) -> None:
-        """Every command starts in the same folder. Variables and virtualenvs carry over."""
-        folder = shlex.quote(f"{REPO_DIR}/{self.whole.contract.folder}")
-        await self.session.run(f"cd {folder}", timeout_seconds=30)
-
-    async def _out_of_memory(self) -> str:
-        events = await self.sandbox.exec("cat /sys/fs/cgroup/memory.events", timeout_seconds=20)
-        killed = dict(line.split() for line in events.stdout.splitlines() if len(line.split()) == 2)
-        if killed.get("oom_kill", "0") == "0":
-            return ""
-        return f"something was stopped because the container has only {self.whole.slots.plan.memory_mb} MB"
-
-    async def _record_environment(self) -> Environment:
-        await self._enter_folder()
-        environment = await read_environment(self.session, self.whole.profile, self.whole.image_id)
-        self.whole.record("environment_recorded", run=self.number, environment=environment)
-        return environment
-
-
-async def read_environment(session: ShellSession, profile: RepoProfile, image_id: str) -> Environment:
-    """Asks the container itself. The repo's code ran there, so this is a record and not a proof."""
-
-    async def ask(command: str) -> str:
-        result = await session.run(command, timeout_seconds=60)
-        return result.output.strip() if result.exit_code == 0 else ""
-
-    unknown = []
-    system = await ask('. /etc/os-release && echo "$PRETTY_NAME, $(uname -m)"')
-    runtimes: dict[str, str] = {}
-    packages: dict[str, dict[str, str]] = {}
-    for language in profile.languages or ("python", "node"):
-        program = "python" if language == "python" else "node"
-        if version := await ask(f"{program} --version"):
-            runtimes[language] = version.removeprefix("Python ").removeprefix("v")
-        else:
-            unknown.append(f"{language} version")
-        # From / so that a file in the repo, such as pip.py, isn't used by mistake.
-        listing = (
-            "(cd / && python -m pip list --format=json --disable-pip-version-check 2>/dev/null)"
-            if language == "python"
-            else "npm ls --json --depth=0 2>/dev/null; true"  # fails if a package is missing
-        )
-        installed = _packages(await ask(listing))
-        if installed is None:
-            unknown.append(f"{language} packages")
-        else:
-            packages[language] = installed
-    return Environment(
-        base_image_id=image_id, system=system, runtimes=runtimes, packages=packages, unknown=tuple(unknown)
-    )
-
-
-def _packages(text: str) -> dict[str, str] | None:
-    """Reads the lists of pip and npm."""
-    try:
-        data = json.loads(text)
-        if isinstance(data, list):
-            return {str(item["name"]): str(item["version"]) for item in data}
-        listed = data.get("dependencies", {})
-        return {str(name): str(item["version"]) for name, item in listed.items() if "version" in item}
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return None
 
 
 def conclude(contract: ReproductionSpec, runs: list[Run], comparison: Comparison | None) -> Conclusion:

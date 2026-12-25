@@ -3,7 +3,7 @@
 import json
 import textwrap
 
-from newcomer.investigate.schemas import Event, Investigation, Outcome
+from newcomer.investigate.schemas import Change, Event, ExperimentState, Investigation, Observe, Outcome
 from newcomer.investigate.store import EventStore
 
 HEADLINES: dict[Outcome, str] = {
@@ -80,6 +80,20 @@ def render_terminal(investigation: Investigation, width: int = 80, *, options: s
         add("Compared", f"{investigation.comparison.result}. {investigation.comparison.reason}")
     for number, limit in enumerate(conclusion.limits if conclusion else ()):
         add("Limits" if number == 0 else "", limit)
+    if investigation.experiments_note:
+        add("Experiments", investigation.experiments_note)
+    for state in investigation.hypotheses:
+        hypothesis = state.hypothesis
+        lines.append("")
+        add(hypothesis.id, hypothesis.statement)
+        add("", f"-> {state.status.replace('_', ' ')}. {state.reason or 'No experiment has decided it.'}")
+        for tried in investigation.experiments:
+            if tried.experiment.proposal.hypothesis_id == hypothesis.id:
+                add(f"  {tried.experiment.id}", _experiment(tried))
+    if limits := _all_limits(investigation):
+        lines.append("")
+        for number, limit in enumerate(limits):
+            add("Limits" if number == 0 else "", limit)
     lines += ["", f"  Everything recorded: newcomer investigate --show {investigation.id}{options}", ""]
     return "\n".join(lines)
 
@@ -88,9 +102,11 @@ def render_trace(store: EventStore, investigation: Investigation) -> str:
     """Every event in one line, and then the output of the failing command."""
     lines = ["Events", ""]
     for event in store.events(investigation.id):
-        lines.append(f"{event.seq:>4}  {event.at:%H:%M:%S}  {event.type:<22}{_describe(event)}".rstrip())
-    for run in investigation.runs:
-        for execution in run.executions[-1:]:
+        lines.append(f"{event.seq:>4}  {event.at:%H:%M:%S}  {event.type:<26}{_describe(event)}".rstrip())
+    everything = [run.executions for run in investigation.runs]
+    everything += [state.executions for state in investigation.experiments]
+    for executions in everything:
+        for execution in executions[-1:]:
             output = store.output(investigation.id, execution.id) or ""
             shown = output.rstrip().split("\n")[-40:]
             first = max(1, len(output.rstrip().split("\n")) - 39)
@@ -99,9 +115,61 @@ def render_trace(store: EventStore, investigation: Investigation) -> str:
     return "\n".join([*lines, ""])
 
 
+def _all_limits(investigation: Investigation) -> list[str]:
+    results = [state.result for state in investigation.experiments if state.result]
+    return list(dict.fromkeys(limit for result in results for limit in result.limits))
+
+
+def _experiment(state: ExperimentState) -> str:
+    proposal, result = state.experiment.proposal, state.result
+    if isinstance(proposal.action, Observe):
+        what = f"look: {proposal.action.command}"
+    else:
+        what = "; ".join(describe_change(change) for change in proposal.action.changes)
+    if not result:
+        return f"{what} => unfinished"
+    return f"{what} => {result.outcome.replace('_', ' ')}, prediction {result.prediction}. {result.reason}"
+
+
+def describe_change(change: Change) -> str:
+    match change.kind:
+        case "edit":
+            return f"edit {change.path}"
+        case "variable":
+            return f"set {change.name}={change.value}"
+        case "package":
+            return f"{change.name} {change.version}"
+        case "runtime":
+            return f"{change.language} {change.version}"
+
+
 def _describe(event: Event) -> str:
     data = event.data
     run = f"run {data['run']}: " if "run" in data else ""
+    if isinstance(name := data.get("experiment"), str):
+        run = f"{name}: "
+    match event.type, data:
+        case "experiment_scheduled", {"experiment": {"id": name, "proposal": {"hypothesis_id": of}}}:
+            return f"{name}: for {of}"
+        case "experiment_started", {"container": container, "queue_seconds": waited}:
+            return f"{run}{container}, waited {waited} s"
+        case "experiment_completed" | "experiment_cancelled", {
+            "result": {"outcome": outcome, "timing": timing}
+        }:
+            seconds = timing["run_seconds"] if isinstance(timing, dict) else ""
+            return f"{run}{outcome}, {seconds} s"
+        case "hypothesis_proposed", {"hypothesis": {"id": of, "statement": statement}}:
+            return f"{of}: {statement}"
+        case "hypothesis_status_updated", {"hypothesis": of, "before": before, "status": status}:
+            return f"{of}: {before} -> {status}"
+        case "policy_violation", {"violation": {"reason": reason}}:
+            return f"{run}{reason}"
+        case "intervention_applied" | "experiments_stopped", _:
+            return f"{run}{data.get('detail') or data.get('reason')}"
+        case "observation_recorded", {"evidence": [{"summary": summary}, *_]}:
+            return f"{run}{summary}"
+        case "environment_prepared", {"image": image}:
+            return str(image)
     inner = next(
         (data[k] for k in ("execution", "conclusion", "comparison", "fingerprint") if k in data), None
     )
@@ -120,9 +188,11 @@ def _describe(event: Event) -> str:
 def to_json(store: EventStore, investigation: Investigation) -> str:
     """Everything, for other programs: the records, the events, and all saved outputs."""
     outputs = {
-        execution.id: store.output(investigation.id, execution.id)
-        for run in investigation.runs
-        for execution in run.executions
+        name: store.output(investigation.id, name)
+        for event in store.events(investigation.id)
+        if event.type == "command_finished"
+        and isinstance(execution := event.data["execution"], dict)
+        and isinstance(name := execution["id"], str)
     }
     return json.dumps(
         {
