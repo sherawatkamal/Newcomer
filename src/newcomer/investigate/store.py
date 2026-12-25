@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import sqlite3
+import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -66,6 +67,22 @@ def _with_todays_names(kind: str, data: dict[str, Any], unverified: set[str]) ->
     return data
 
 
+def _create_private(path: Path) -> None:
+    """An empty file that nobody else can read, not even for a moment.
+
+    It is closed before it gets its name. Closing any descriptor of a file drops all locks that this process
+    has on it, so closing the database itself could let two writers in at once.
+    """
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}-")
+    os.close(descriptor)
+    try:
+        os.link(name, path)
+    except FileExistsError:
+        pass  # Someone else was faster.
+    finally:
+        os.unlink(name)
+
+
 class EventStore:
     """One SQLite file. Everything that goes in is redacted here, so no caller can forget it."""
 
@@ -73,8 +90,8 @@ class EventStore:
         self.path = path
         try:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            # Created first, so that nobody else can read it, not even for a moment.
-            os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+            if not path.exists():
+                _create_private(path)
             self._db = sqlite3.connect(path, timeout=WAIT_SECONDS, isolation_level=None)
         except (OSError, sqlite3.Error) as error:
             raise UserError(f"Can't open {path}: {error}") from None

@@ -87,6 +87,21 @@ def test_writers_in_several_processes_and_threads_never_share_a_number(tmp_path:
         assert raw.execute("PRAGMA integrity_check").fetchone() == ("ok",)
 
 
+def test_opening_it_again_does_not_drop_the_lock_of_a_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Closing any descriptor of a file drops all locks that the process has on it, also those of SQLite."""
+    path = tmp_path / "db"
+    other = "import sqlite3, sys; sqlite3.connect(sys.argv[1], timeout=0).execute('BEGIN IMMEDIATE')"
+    with EventStore(path) as writer, writer._transaction():
+        monkeypatch.setattr("newcomer.investigate.store.WAIT_SECONDS", 0)
+        with pytest.raises(UserError, match="locked"):
+            EventStore(path)
+        process = subprocess.run([sys.executable, "-c", other, str(path)], capture_output=True, text=True)
+        assert "database is locked" in process.stderr, "another process must be kept out"
+    assert [file.name for file in tmp_path.iterdir()] == ["db"], "nothing else is left behind"
+
+
 def test_events_survive_kill_9(tmp_path: Path) -> None:
     process = subprocess.Popen(
         [sys.executable, "-c", WRITER, str(tmp_path / "db"), "1000000", "x"], stdout=subprocess.PIPE

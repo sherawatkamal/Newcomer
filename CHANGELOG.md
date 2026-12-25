@@ -21,6 +21,12 @@ dashboard, and needs no Node.js, npm or uv.
 - `newcomer <path>` tests whether a new user can get a project running with its README.
 - `newcomer doctor` checks that this computer has what Newcomer needs.
 
+### Different from the version on TestPyPI
+
+The trial version on TestPyPI has the same number, `0.1.0a0`, but lacks one correction. Opening the database of investigations
+could drop a lock that the same program already held on it, so that a second program could write at the same time. That could
+lead to errors or damage the history. It mattered mostly to programs that use Newcomer as a library.
+
 ### Known limits
 
 - Repairs fail more often than they succeed. On eight public projects: three right patches, one wrong one, four without
