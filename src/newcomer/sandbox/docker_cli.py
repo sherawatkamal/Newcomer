@@ -4,6 +4,7 @@ import contextlib
 import os
 import re
 import signal
+from collections import deque
 from collections.abc import Coroutine, Iterable
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
@@ -11,26 +12,67 @@ from typing import Any, TypeVar
 from newcomer.errors import UserError
 from newcomer.sandbox.types import OutputHandler, StreamName
 
-MAX_CAPTURE = 1024 * 1024
+KEEP_START = 256 * 1024
+KEEP_END = 768 * 1024
+"""Characters kept of each stream. The end gets more, because errors and test summaries are there."""
 
 T = TypeVar("T")
 
 
-@dataclass
-class Output:
-    """What a command has printed so far. Still readable if the command is stopped."""
+class _Capture:
+    """The start and the end of one stream, however long it gets."""
 
-    stdout: str = ""
-    stderr: str = ""
-    truncated: bool = False
+    def __init__(self) -> None:
+        self._start = ""
+        self._end: deque[str] = deque()
+        self._end_length = 0
+        self._dropped = 0
+
+    def add(self, text: str) -> None:
+        room = KEEP_START - len(self._start)
+        self._start += text[:room]
+        if text := text[room:]:
+            self._end.append(text)
+            self._end_length += len(text)
+        # Drops only whole pieces that can never be shown again; text() cuts exactly.
+        while self._end and self._end_length - len(self._end[0]) >= KEEP_END:
+            piece = len(self._end.popleft())
+            self._end_length -= piece
+            self._dropped += piece
+
+    @property
+    def removed(self) -> int:
+        return self._dropped + max(0, self._end_length - KEEP_END)
+
+    def text(self) -> str:
+        end = "".join(self._end)[-KEEP_END:]
+        marker = f"\n[... {self.removed} characters removed ...]\n" if self.removed else ""
+        return self._start + marker + end
+
+
+class Output:
+    """What a command has printed so far. Still readable if the command is stopped.
+
+    A command can print the marker itself, so rely on `truncated`, not on the text.
+    """
+
+    def __init__(self) -> None:
+        self._streams: dict[StreamName, _Capture] = {"stdout": _Capture(), "stderr": _Capture()}
 
     def add(self, text: str, stream: StreamName) -> None:
-        kept: str = getattr(self, stream)
-        if len(kept) + len(text) > MAX_CAPTURE:
-            text = text[: MAX_CAPTURE - len(kept)]
-            self.truncated = True
-        if text:
-            setattr(self, stream, kept + text)
+        self._streams[stream].add(text)
+
+    @property
+    def stdout(self) -> str:
+        return self._streams["stdout"].text()
+
+    @property
+    def stderr(self) -> str:
+        return self._streams["stderr"].text()
+
+    @property
+    def truncated(self) -> bool:
+        return any(stream.removed for stream in self._streams.values())
 
 
 @dataclass

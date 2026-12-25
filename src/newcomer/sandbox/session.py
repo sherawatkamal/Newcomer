@@ -44,6 +44,8 @@ class ShellResult:
     seconds: float
     is_server: bool = False
     """It was stopped early, because it was listening on a port and had nothing more to say."""
+    truncated: bool = False
+    """The middle of the output was too long to keep."""
 
 
 @dataclass
@@ -78,35 +80,42 @@ class ShellSession:
         if result.exit_code != 0:
             raise RuntimeError(f"Could not prepare the project in the container: {result.output}")
 
-    async def run(self, command: str, *, timeout_seconds: float) -> ShellResult:
+    async def run(self, command: str, *, timeout_seconds: float, stop_servers: bool = True) -> ShellResult:
+        """Runs one command and waits for it.
+
+        With `stop_servers`, a command that turns out to be a server is stopped early.
+        Switch that off where ending a command early would change what is being measured.
+        """
         script = f'exec 2>&1\necho $PPID > {_STATE}.pid\n{_RUN}{_SAVE}eval "$1"'
         limit = f"{timeout_seconds:g}"
         started = time.monotonic()
         # "timeout" stops the command inside the container; the outer limit is a backstop.
         inner = shlex.join(["bash", "-c", script, "bash", command])
-        watcher = _ServerWatcher(self)
-        watching = asyncio.create_task(watcher.watch())
+        watcher = _ServerWatcher(self) if stop_servers else None
+        watching = asyncio.create_task(watcher.watch()) if watcher else None
         try:
             result = await self.sandbox.exec(
                 f"timeout --kill-after=5 {limit} {inner} < /dev/null",
                 timeout_seconds=timeout_seconds + 20,
-                on_output=watcher.on_output,
+                on_output=watcher.on_output if watcher else None,
             )
         finally:
-            watching.cancel()
-            await asyncio.wait({watching})
+            if watching:
+                watching.cancel()
+                await asyncio.wait({watching})
         seconds = time.monotonic() - started
         if result.stopped_by == "disk-limit":
             raise RuntimeError("The container used too much disk space.")
         cwd = await self._read(f"cat {_STATE}/cwd 2>/dev/null")
         self.cwd = _relative(cwd.strip())
         output = result.stdout + result.stderr
-        if watcher.stopped:
-            return ShellResult(None, output, seconds, is_server=True)
+        if watcher and watcher.stopped:
+            return ShellResult(None, output, seconds, is_server=True, truncated=result.truncated)
         timed_out = result.stopped_by == "timeout" or (
             result.exit_code in (124, 137) and seconds >= timeout_seconds
         )
-        return ShellResult(None if timed_out else result.exit_code, output, seconds)
+        exit_code = None if timed_out else result.exit_code
+        return ShellResult(exit_code, output, seconds, truncated=result.truncated)
 
     async def why_not_create(self, paths: list[str]) -> str:
         """Why these files must not be created, or "". Looks at the real folder, links included."""

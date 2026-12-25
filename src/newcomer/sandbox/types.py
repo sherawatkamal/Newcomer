@@ -28,7 +28,7 @@ class ExecResult:
     stdout: str
     stderr: str
     truncated: bool
-    """True if stdout or stderr was too long to keep in full."""
+    """True if stdout or stderr was too long, so that its middle was replaced by a marker."""
     duration_seconds: float
 
 

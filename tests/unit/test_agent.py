@@ -228,7 +228,9 @@ def test_reading_source_after_a_failure_is_a_gap() -> None:
     codes = iter([(1, "error"), (0, "sum: 3")])
 
     class Flaky(FakeSession):
-        async def run(self, command: str, *, timeout_seconds: float) -> ShellResult:
+        async def run(
+            self, command: str, *, timeout_seconds: float, stop_servers: bool = True
+        ) -> ShellResult:
             if command == "adder 1 2":
                 self.results[command] = next(codes)
             return await super().run(command, timeout_seconds=timeout_seconds)
@@ -470,7 +472,9 @@ def test_a_file_that_exists_is_not_overwritten() -> None:
 
 def test_a_server_run_as_a_normal_command_is_not_a_failure() -> None:
     class Server(FakeSession):
-        async def run(self, command: str, *, timeout_seconds: float) -> ShellResult:
+        async def run(
+            self, command: str, *, timeout_seconds: float, stop_servers: bool = True
+        ) -> ShellResult:
             return ShellResult(
                 None, "Listening on http://localhost:4000", 9, is_server=command == "npm start"
             )

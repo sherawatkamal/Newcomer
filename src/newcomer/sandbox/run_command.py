@@ -3,8 +3,9 @@ from pathlib import Path
 
 from newcomer.repo.archive import tar_stream
 from newcomer.repo.snapshot import read_entries, snapshot_repo
-from newcomer.sandbox.container import create_sandbox, remove_expired_containers
+from newcomer.sandbox.container import create_sandbox
 from newcomer.sandbox.image import ensure_image
+from newcomer.sandbox.prepared import remove_leftovers
 from newcomer.sandbox.types import ExecResult, OutputHandler, SandboxLimits
 
 
@@ -23,8 +24,8 @@ async def run_command_in_sandbox(
         log(f"Note: {warning}")
 
     image = await ensure_image(log)
-    for name in await remove_expired_containers():
-        log(f"Removed leftover container {name}")
+    for leftover in await remove_leftovers():
+        log(f"Removed leftover {leftover}")
 
     sandbox = await create_sandbox(image, limits)
     try:

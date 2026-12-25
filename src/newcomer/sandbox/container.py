@@ -17,7 +17,7 @@ CREATE_TIMEOUT_SECONDS = 60
 REMOVE_TIMEOUT_SECONDS = 30
 MAX_DEFAULT_MEMORY_MB = 4096
 DEFAULT_MEMORY_SHARE = 0.65
-"""Leaves room for Docker itself and for the user's other containers."""
+"""Leaves room for Docker itself and for the user's other containers. Our containers share it."""
 
 CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID")
 """What apt needs to unpack packages and switch to its own user."""
@@ -27,7 +27,7 @@ PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "NO_PROXY", "ALL_PR
 
 
 async def create_sandbox(image: str, limits: SandboxLimits) -> "DockerSandbox":
-    memory_mb = fit_memory(limits.memory_mb, int(await docker_ok("info", "--format", "{{.MemTotal}}")))
+    memory_mb = fit_memory(limits.memory_mb, await docker_memory())
     # We choose the name, so the container can be removed even if creating it
     # fails halfway and docker never tells us its id.
     sandbox = DockerSandbox(f"newcomer-{secrets.token_hex(6)}", limits)
@@ -60,6 +60,11 @@ async def create_sandbox(image: str, limits: SandboxLimits) -> "DockerSandbox":
         await sandbox.dispose()
         raise
     return sandbox
+
+
+async def docker_memory() -> int:
+    """How much memory Docker has for all containers together, in bytes."""
+    return int(await docker_ok("info", "--format", "{{.MemTotal}}"))
 
 
 def fit_memory(requested_mb: int | None, docker_total_bytes: int) -> int:

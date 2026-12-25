@@ -7,6 +7,7 @@ from pathlib import Path
 
 from newcomer.agent.newcomer import AgentLimits
 from newcomer.agent.run import TestReport, test_readme
+from newcomer.models.types import Turn
 from newcomer.repo.archive import tar_stream
 from newcomer.repo.snapshot import read_entries, snapshot_repo
 from newcomer.sandbox.container import create_sandbox
@@ -110,6 +111,35 @@ def test_servers_run_as_normal_commands_are_stopped_early(tmp_path: Path) -> Non
     in_shell(root, act)
 
 
+def test_a_server_runs_to_its_time_limit_when_the_watcher_is_off(tmp_path: Path) -> None:
+    server = "import http.server as h; print('Listening on http://localhost:4000', flush=True)"
+    server += "; h.HTTPServer(('', 4000), h.BaseHTTPRequestHandler).serve_forever()\n"
+    root = make_repo(tmp_path, {"server.py": server})
+
+    async def act(session: ShellSession) -> None:
+        # The watcher would have stopped it after about 9 seconds.
+        result = await session.run("python3 server.py", timeout_seconds=14, stop_servers=False)
+        assert (result.is_server, result.exit_code) == (False, None)
+        assert result.seconds >= 14
+        assert "Listening on http://localhost:4000" in result.output
+        failed = await session.run("echo why; exit 3", timeout_seconds=20, stop_servers=False)
+        assert (failed.exit_code, failed.output, failed.truncated) == (3, "why\n", False)
+
+    in_shell(root, act)
+
+
+def test_the_last_line_of_very_long_output_is_kept(tmp_path: Path) -> None:
+    async def act(session: ShellSession) -> None:
+        command = "echo FIRST LINE; seq 400000; echo LAST LINE; exit 1"
+        result = await session.run(command, timeout_seconds=60)
+        assert (result.exit_code, result.truncated) == (1, True)
+        assert result.output.startswith("FIRST LINE\n1\n2\n")
+        assert result.output.endswith("\n400000\nLAST LINE\n")
+        assert re.search(r"\n\[\.\.\. \d+ characters removed \.\.\.\]\n", result.output)
+
+    in_shell(make_repo(tmp_path, {"a": "1"}), act)
+
+
 def test_new_files_stay_in_their_folder_and_overwrite_nothing(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {"notes/old.md": "old"})
 
@@ -168,3 +198,20 @@ def test_a_broken_repo_is_stuck_and_the_failure_is_repeated(tmp_path: Path) -> N
     report = test_repo(fixture_repo(tmp_path, "tripcalc"), model, reviewer)
     assert report.replayed is True
     assert (report.verdict.result, report.verdict.stuck_at) == ("stuck", "npm run serve")
+
+
+def test_an_edit_during_the_run_does_not_reach_the_second_container(tmp_path: Path) -> None:
+    root = fixture_repo(tmp_path, "tripcalc")
+
+    def fix_it_on_disk(_: object) -> Turn:
+        package = root / "package.json"
+        text = package.read_text()
+        assert text.count('"scripts": {') == 1
+        package.write_text(text.replace('"scripts": {', '"scripts": {"serve": "sleep 60",'))
+        return finish("stuck")
+
+    model = FakeProvider(run("npm install"), start("npm run serve"), fix_it_on_disk)
+    reviewer = FakeProvider(
+        review("Start the service", 2, cause="readme", project_worked=False, problem="Wrong.")
+    )
+    assert test_repo(root, model, reviewer).replayed is True

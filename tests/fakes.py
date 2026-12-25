@@ -79,7 +79,7 @@ class FakeSession(ShellSession):
         self.existing: set[str] = set()
         self.sandbox = _NoSandbox()
 
-    async def run(self, command: str, *, timeout_seconds: float) -> ShellResult:
+    async def run(self, command: str, *, timeout_seconds: float, stop_servers: bool = True) -> ShellResult:
         self.ran.append(command)
         code, output = self.results.get(command, (0, "ok"))
         return ShellResult(code, output, 0.1)

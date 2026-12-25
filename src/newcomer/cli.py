@@ -5,7 +5,7 @@ import shutil
 import signal
 import sys
 import traceback
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from newcomer.agent.newcomer import AgentLimits
@@ -42,8 +42,8 @@ DEFAULT_STEP_TIMEOUT = AGENT_DEFAULTS.command_seconds
 def main(argv: Sequence[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     try:
-        if argv[:1] == ["report"]:
-            return _rebuild_report(argv[1:])
+        if argv and argv[0] in _SUBCOMMANDS:
+            return _SUBCOMMANDS[argv[0]](argv[1:])
         return asyncio.run(_run(_parse_args(argv)))
     except UserError as error:
         log(str(error))
@@ -143,6 +143,20 @@ def _rebuild_report(argv: Sequence[str]) -> int:
     return 0
 
 
+def _investigate(argv: Sequence[str]) -> int:
+    raise UserError(
+        "newcomer investigate isn't available yet.\n"
+        "To test a folder that is itself called investigate: newcomer ./investigate"
+    )
+
+
+_SUBCOMMANDS: dict[str, Callable[[Sequence[str]], int]] = {
+    "report": _rebuild_report,
+    "investigate": _investigate,
+}
+"""Anything else is the path of a repo to test, as in "newcomer path/to/repo"."""
+
+
 async def _show(report: TestReport, markdown: Path) -> None:
     width = shutil.get_terminal_size().columns
     await write_output(render_terminal(report, str(markdown), width), "stdout")
@@ -175,7 +189,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         epilog="Exit codes: 0 passed, 1 stuck, 2 error, 3 passed with README gaps, 4 blocked, "
         "5 inconclusive. With --run: the command's own code. "
         "To rebuild a report from a saved log: newcomer report LOG. "
-        "To test a folder that is itself called report: newcomer ./report",
+        "To test a folder that is itself called report or investigate: newcomer ./report",
         allow_abbrev=False,
     )
     parser.add_argument("path", help="root folder of a git repository")

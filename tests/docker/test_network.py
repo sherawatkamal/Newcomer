@@ -1,10 +1,16 @@
+import asyncio
 import http.server
+import json
 import threading
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from newcomer.sandbox.container import create_sandbox
+from newcomer.sandbox.image import ensure_image
+from newcomer.sandbox.prepared import prepared_image
+from newcomer.sandbox.types import SandboxLimits
 from tests.helpers import Cli, docker, make_repo
 
 
@@ -51,3 +57,34 @@ def test_the_container_cannot_reach_services_on_this_computer(tmp_path: Path, ho
         image = docker("images", "newcomer-sandbox", "--format", "{{.Repository}}:{{.Tag}}").split()[0]
         open_probe = f"curl -s -m 4 http://host.docker.internal:{host_port}"
         assert docker("run", "--rm", image, "bash", "-c", open_probe) == "HOST-SERVICE"
+
+
+def test_a_container_from_a_prepared_image_is_just_as_closed(host_port: int) -> None:
+    limits = SandboxLimits(lifetime_seconds=300)
+    probe = f"curl -s -m 4 http://host.docker.internal:{host_port}; echo exit $?"
+
+    async def main() -> None:
+        first = await create_sandbox(await ensure_image(print), limits)
+        try:
+            async with prepared_image(
+                first, investigation_id="x", snapshot_sha256="x", lifetime_seconds=300
+            ) as image:
+                clone = await create_sandbox(image.image_id, limits)
+                try:
+                    answer = (await clone.exec(probe, timeout_seconds=30)).stdout
+                    internet = "curl -s -o /dev/null -w '%{http_code}' https://pypi.org/simple/six/"
+                    online = (await clone.exec(internet, timeout_seconds=30)).stdout
+                    host = json.loads(docker("inspect", clone.name))[0]["HostConfig"]
+                finally:
+                    await clone.dispose()
+        finally:
+            await first.dispose()
+        assert "HOST-SERVICE" not in answer and "exit 0" not in answer
+        assert online == "200"
+        assert (host["CapDrop"], host["SecurityOpt"], host["Privileged"]) == (
+            ["ALL"],
+            ["no-new-privileges"],
+            False,
+        )
+
+    asyncio.run(main())
