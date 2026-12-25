@@ -1,0 +1,289 @@
+{
+  "schema": "newcomer-site-trace/1",
+  "kind": "recorded",
+  "notice": "An evaluation run with a wrong patch. It makes one file loadable again, but the other files of the same folder still can't be loaded. Newcomer said that its patch needs a review.",
+  "project": {
+    "name": "graphql-upload-minimal",
+    "language": "Node.js",
+    "summary": "Handles file uploads in GraphQL servers"
+  },
+  "contract": {
+    "setup": [
+      "npm ci"
+    ],
+    "command": "node -e \"require('graphql-upload-minimal/public/GraphQLUpload.js')\"",
+    "expectedError": "ERR_PACKAGE_PATH_NOT_EXPORTED",
+    "timeoutSeconds": 300
+  },
+  "hypotheses": [
+    {
+      "id": "H1",
+      "category": "configuration",
+      "statement": "The exports field in package.json doesn't define individual file exports for files in the public directory, so subpaths like ./public/GraphQLUpload.js are not allowed."
+    },
+    {
+      "id": "H2",
+      "category": "application",
+      "statement": "The file path being used is incorrect and should use a different import pattern defined in the exports field."
+    },
+    {
+      "id": "H3",
+      "category": "configuration",
+      "statement": "The public directory export in package.json needs to be changed to allow individual file imports."
+    }
+  ],
+  "experiments": [
+    {
+      "id": "exp1",
+      "hypothesisId": "H1",
+      "round": 1,
+      "slot": 1,
+      "kind": "edit",
+      "action": "Edit package.json: \"./public/GraphQLUpload.js\": \"./public/GraphQLUpload.js\",",
+      "prediction": "node -e \"require('graphql-upload-minimal/public/GraphQLUpload.js')\" passes",
+      "queuedAt": 144,
+      "startedAt": 145,
+      "finishedAt": 155,
+      "outcome": "target_passes",
+      "met": true,
+      "reason": "The failing command passes after the change. This is what was predicted.",
+      "output": "(no output)"
+    }
+  ],
+  "repair": {
+    "explanation": "The exports field in package.json doesn't define individual file exports for files in the public directory. The command tries to require 'graphql-upload-minimal/public/GraphQLUpload.js', but the exports only define './public/' as a directory export, not individual files within it. Adding an explicit export for './public/GraphQLUpload.js' makes the command pass.",
+    "basedOn": "exp1",
+    "patch": "diff --git a/package.json b/package.json\nindex c9ba200f9c7ebe7f31f2a44df15cc8f80407de65..0fcf42a88ef83b1943317fee6d5f5f3615e250fb 100644\n--- a/package.json\n+++ b/package.json\n@@ -35,6 +35,7 @@\n       \"require\": \"./public/index.js\"\n     },\n     \"./public/\": \"./public/\",\n+    \"./public/GraphQLUpload.js\": \"./public/GraphQLUpload.js\",\n     \"./package\": \"./package.json\",\n     \"./package.json\": \"./package.json\"\n   },\n"
+  },
+  "verification": {
+    "checks": [
+      {
+        "name": "policy",
+        "result": "passed",
+        "detail": "Nothing protected is changed. 1 lines in package.json."
+      },
+      {
+        "name": "patch",
+        "result": "passed",
+        "detail": "The saved patch was applied, checked by its hash."
+      },
+      {
+        "name": "setup",
+        "result": "passed",
+        "detail": "Installed from scratch."
+      },
+      {
+        "name": "environment",
+        "result": "passed",
+        "detail": "The same as without the patch."
+      },
+      {
+        "name": "target",
+        "result": "passed",
+        "detail": "The failing command passes now."
+      },
+      {
+        "name": "regression",
+        "result": "unavailable",
+        "detail": "npm test: It failed before, and doesn't say which parts passed."
+      },
+      {
+        "name": "acceptance",
+        "result": "passed",
+        "detail": "node --input-type=module -e \"await import('graphql-upload-minimal/public/GraphQLUpload.js')\": It passes now, and failed before."
+      }
+    ],
+    "tests": [],
+    "kept": {
+      "before": 0,
+      "after": 0
+    },
+    "verdict": "target_resolved",
+    "reason": "The original failure is gone, your check of the behavior passed, but nothing that passed before could show whether something else broke."
+  },
+  "events": [
+    {
+      "at": 0,
+      "phase": "reproduce",
+      "actor": "code",
+      "type": "contract",
+      "title": "Contract frozen",
+      "detail": "Setup, failing command and expected error can't change from here on."
+    },
+    {
+      "at": 40,
+      "phase": "reproduce",
+      "actor": "code",
+      "type": "run",
+      "title": "Run 2 failed",
+      "detail": "In a new container."
+    },
+    {
+      "at": 40,
+      "phase": "reproduce",
+      "actor": "code",
+      "type": "run",
+      "title": "Run 1 failed",
+      "detail": "In another new container."
+    },
+    {
+      "at": 40,
+      "phase": "reproduce",
+      "actor": "code",
+      "type": "run",
+      "title": "Both runs compared",
+      "detail": "The exit code, the errors, their messages and places are the same."
+    },
+    {
+      "at": 89,
+      "phase": "reproduce",
+      "actor": "code",
+      "type": "control",
+      "title": "Control run failed too",
+      "detail": "The prepared image shows the failure without any change: Error [ERR_PACKAGE_PATH_NOT_EXPORTED]."
+    },
+    {
+      "at": 135,
+      "phase": "diagnose",
+      "actor": "model",
+      "type": "hypothesis_proposed",
+      "title": "H1 proposed",
+      "detail": "The exports field in package.json doesn't define individual file exports for files in the public directory, so subpaths like ./public/GraphQLUpload.js are not allowed.",
+      "hypothesisId": "H1"
+    },
+    {
+      "at": 135,
+      "phase": "diagnose",
+      "actor": "model",
+      "type": "hypothesis_proposed",
+      "title": "H2 proposed",
+      "detail": "The file path being used is incorrect and should use a different import pattern defined in the exports field.",
+      "hypothesisId": "H2"
+    },
+    {
+      "at": 135,
+      "phase": "diagnose",
+      "actor": "model",
+      "type": "hypothesis_proposed",
+      "title": "H3 proposed",
+      "detail": "The public directory export in package.json needs to be changed to allow individual file imports.",
+      "hypothesisId": "H3"
+    },
+    {
+      "at": 144,
+      "phase": "diagnose",
+      "actor": "model",
+      "type": "round_started",
+      "title": "exp1 proposed",
+      "detail": "Edit package.json: \"./public/GraphQLUpload.js\": \"./public/GraphQLUpload.js\",, to test H1."
+    },
+    {
+      "at": 155,
+      "phase": "diagnose",
+      "actor": "code",
+      "type": "experiment_finished",
+      "title": "exp1: came out as predicted",
+      "detail": "The predicted change removed the failure in exp1. Other changes might too.",
+      "experimentId": "exp1",
+      "hypothesisId": "H1",
+      "status": "intervention_validated"
+    },
+    {
+      "at": 162,
+      "phase": "diagnose",
+      "actor": "code",
+      "type": "diagnosis",
+      "title": "Diagnosis accepted",
+      "detail": "The change that H1 calls for removed the original failure, as predicted. This is strong evidence, not proof of a unique root cause, and not a verified repair."
+    },
+    {
+      "at": 164,
+      "phase": "repair",
+      "actor": "code",
+      "type": "repair_proposed",
+      "title": "Patch created",
+      "detail": "From the change in exp1. Nothing is applied to the user's files."
+    },
+    {
+      "at": 164,
+      "phase": "verify",
+      "actor": "code",
+      "type": "check",
+      "title": "Policy: passed",
+      "detail": "Nothing protected is changed. 1 lines in package.json.",
+      "check": "policy"
+    },
+    {
+      "at": 239,
+      "phase": "verify",
+      "actor": "code",
+      "type": "baseline",
+      "title": "Run without the patch recorded",
+      "detail": "In a new container, to compare with."
+    },
+    {
+      "at": 240,
+      "phase": "verify",
+      "actor": "code",
+      "type": "check",
+      "title": "Patch: passed",
+      "detail": "The saved patch was applied, checked by its hash.",
+      "check": "patch"
+    },
+    {
+      "at": 281,
+      "phase": "verify",
+      "actor": "code",
+      "type": "check",
+      "title": "Setup: passed",
+      "detail": "Installed from scratch.",
+      "check": "setup"
+    },
+    {
+      "at": 281,
+      "phase": "verify",
+      "actor": "code",
+      "type": "check",
+      "title": "Environment: passed",
+      "detail": "The same as without the patch.",
+      "check": "environment"
+    },
+    {
+      "at": 284,
+      "phase": "verify",
+      "actor": "code",
+      "type": "check",
+      "title": "Target: passed",
+      "detail": "The failing command passes now.",
+      "check": "target"
+    },
+    {
+      "at": 284,
+      "phase": "verify",
+      "actor": "code",
+      "type": "check",
+      "title": "Regression: unavailable",
+      "detail": "npm test: It failed before, and doesn't say which parts passed.",
+      "check": "regression"
+    },
+    {
+      "at": 284,
+      "phase": "verify",
+      "actor": "code",
+      "type": "check",
+      "title": "Acceptance: passed",
+      "detail": "node --input-type=module -e \"await import('graphql-upload-minimal/public/GraphQLUpload.js')\": It passes now, and failed before.",
+      "check": "acceptance"
+    },
+    {
+      "at": 285,
+      "phase": "verify",
+      "actor": "code",
+      "type": "verdict",
+      "title": "Target resolved, needs review",
+      "detail": "The original failure is gone, your check of the behavior passed, but nothing that passed before could show whether something else broke.",
+      "status": "target_resolved",
+      "hypothesisId": "H1"
+    }
+  ]
+}
