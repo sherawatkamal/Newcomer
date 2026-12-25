@@ -91,8 +91,14 @@ def test_two_experiments_really_run_at_the_same_time(tmp_path: Path) -> None:
     assert results(found)[3].timing.queue_seconds > 1.5
 
 
-@pytest.mark.parametrize("args", [["--at-once", "1"], ["--memory", "1800"]])
-def test_one_after_the_other_if_asked_or_if_memory_is_short(tmp_path: Path, args: list[str]) -> None:
+def too_much_for_two() -> str:
+    """Megabytes that Docker has for one container, but not for two at once, which share 65%."""
+    return str(int(docker("info", "--format", "{{.MemTotal}}")) // 2**20 * 2 // 5)
+
+
+@pytest.mark.parametrize("reason", ["asked", "memory"])
+def test_one_after_the_other_if_asked_or_if_memory_is_short(tmp_path: Path, reason: str) -> None:
+    args = ["--at-once", "1"] if reason == "asked" else ["--memory", too_much_for_two()]
     looks: list[object] = [look(f"{CLOCK} # {n}", exit_code=0) for n in range(2)]
     case = investigate(tmp_path, looks, *args)
     found = case.finish()
@@ -231,7 +237,7 @@ def test_kill_9_keeps_what_was_recorded(tmp_path: Path) -> None:
 
 def test_budgets(tmp_path: Path) -> None:
     experiments = [mode("a"), look("sleep 600", of="H2", exit_code=0), mode("b"), mode("good")]
-    case = investigate(tmp_path, experiments, "--max-experiments", "2", "--max-minutes", "0.25")
+    case = investigate(tmp_path, experiments, "--max-experiments", "2", "--max-minutes", "0.75")
     found = case.finish()
     assert outcomes(found) == [
         "different_failure",
@@ -239,7 +245,7 @@ def test_budgets(tmp_path: Path) -> None:
         "different_failure",
         "budget_exhausted",
     ]
-    assert "15 s" in results(found)[1].reason
+    assert "45 s" in results(found)[1].reason
     assert "All 2 experiments" in results(found)[3].reason
     assert not image_exists(case.image())
 
