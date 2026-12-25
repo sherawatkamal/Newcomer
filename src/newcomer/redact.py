@@ -20,10 +20,12 @@ _KEYS = re.compile(
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.DOTALL
 )
-_LOGIN_IN_URL = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^\s:/@]*:)([^\s/@]+)(?=@)", re.IGNORECASE)
+_LOGIN_IN_URL = re.compile(r"(\b[a-z][a-z0-9+.-]{0,30}://[^\s:/@]*:)([^\s/@]+)(?=@)", re.IGNORECASE)
 _BEARER = re.compile(r"(\b(?:bearer|basic)\s+)([A-Za-z0-9+/=._~-]{12,})", re.IGNORECASE)
+# The limits on names keep this fast: without them, one long line, such as minified
+# JavaScript, takes minutes.
 _NAMED = re.compile(
-    r"""([\w.-]*(?:api[_-]?key|access[_-]?key|private[_-]?key|secret|token|passw(?:or)?d|passphrase|credential)[\w.-]*
+    r"""([\w.-]{0,64}(?:api[_-]?key|access[_-]?key|private[_-]?key|secret|token|passw(?:or)?d|passphrase|credential)[\w.-]{0,64}
         ["']?\s*(?P<sign>[=:])\s*)
         (?P<quote>["']?)(?P<value>[^\s"',;&]{6,})""",
     re.IGNORECASE | re.VERBOSE,

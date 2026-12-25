@@ -1,0 +1,41 @@
+FEFF
+======================================================================
+ERROR: test_b (ut.T.test_b)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/repo/ut.py", line 4, in test_b
+    def test_b(self): {}["x"]
+                      ~~^^^^^
+KeyError: 'x'
+
+======================================================================
+FAIL: test_a (ut.T.test_a)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/repo/ut.py", line 3, in test_a
+    def test_a(self): self.assertEqual(3, 4)
+                      ~~~~~~~~~~~~~~~~^^^^^^
+AssertionError: 3 != 4
+
+======================================================================
+FAIL: test_c (ut.T.test_c) (i=0)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/repo/ut.py", line 7, in test_c
+    with self.subTest(i=i): self.assertTrue(False)
+                            ~~~~~~~~~~~~~~~^^^^^^^
+AssertionError: False is not true
+
+======================================================================
+FAIL: test_c (ut.T.test_c) (i=1)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/repo/ut.py", line 7, in test_c
+    with self.subTest(i=i): self.assertTrue(False)
+                            ~~~~~~~~~~~~~~~^^^^^^^
+AssertionError: False is not true
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.001s
+
+FAILED (failures=3, errors=1)

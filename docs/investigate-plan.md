@@ -7,7 +7,7 @@ an evidence report and a trace.
 
 This is a second mode. README testing (`newcomer <path>`) keeps working as it does.
 
-**Status:** Stage 0 is done.
+**Status:** Stages 0 and 1 are done.
 
 ## Decisions
 
@@ -15,9 +15,10 @@ This is a second mode. README testing (`newcomer <path>`) keeps working as it do
   and edits. Our own code judges results, enforces the policy and verifies.
 - **Own asyncio code, not LangGraph.** The workflow is one loop with one two-way
   split. LangGraph's checkpoints can't restore a live container.
+- **`packaging`** reads Python version and dependency rules, instead of a parser of ours.
 - **Pydantic** for this mode's records only: one definition gives the model's tool
   schema, validation and saved JSON.
-- **SQLite** through Python's own `sqlite3`: one ordered table of events.
+- **SQLite** through Python's own `sqlite3`: one ordered table of events, and one of outputs.
 - **FastAPI with server-sent events** as an optional extra, read-only, on
   `127.0.0.1` only. **React and TypeScript** for the page, built last.
 - **Local Ollama, `qwen3.5:9b`.** One model request at a time.
@@ -49,16 +50,23 @@ given. Otherwise:
 | Setup failed | `setup_failed`. The target was never reached. To investigate the setup failure, the user makes that command the failing one. |
 | The command failed with another error than expected | `different_failure` |
 | The command passed | `not_reproduced` |
+| A command took too long | `timed_out`, or `setup_failed` if it was a setup command |
+| Its program isn't installed | `blocked` |
+| Memory or disk ran out | `inconclusive` |
+| The container broke | `error`. Not retried automatically. |
+| The two runs differ | `unstable`, or `inconclusive` if the comparison is `uncertain` and no expected error was given |
 | It failed, and no expected error was given | Reproduced. The report says that nobody confirmed it is the failure the user meant. |
 
 ## Failure fingerprints
 
 A fingerprint is a summary for comparing failures. It never replaces the evidence:
-it keeps references (container, command, stream, line numbers) to the raw output,
-and the raw text next to every normalized value.
+it keeps references (command and line numbers) to the saved output, and the raw text
+next to every normalized value. stdout and stderr are saved together, in the order they
+were printed. "Raw" means as saved: secrets and control codes are already removed.
 
 - **Normalized:** only what is known to vary between runs, such as temporary paths,
-  memory addresses, timestamps and durations.
+  memory addresses and log timestamps. What only may vary (durations, UUIDs, other
+  temporary paths, a line number alone) makes the comparison `uncertain`, not `same`.
 - **Kept:** all other numbers. `expected 3, got 4`, exit codes, ports, HTTP status
   codes, versions and line numbers can tell failures apart.
 - **Comparison:** `same`, `different` or `uncertain`, with the reason. `uncertain`
@@ -131,7 +139,7 @@ skipped. Elsewhere only exit codes are compared, and the report says so.
 | `verified_reproduction_only` | 3 | The failing command passes, but there were no usable regression tests |
 | `diagnosed` | 1 | A validated hypothesis, but no verified repair |
 | `blocked` | 4 | Needs a secret or service that isn't available |
-| `setup_failed`, `different_failure`, `not_reproduced`, `unstable`, `inconclusive` | 5 | No conclusion about the failure |
+| `setup_failed`, `different_failure`, `not_reproduced`, `unstable`, `timed_out`, `inconclusive` | 5 | No conclusion about the failure |
 | `error` | 2 | Newcomer itself could not run |
 | `cancelled` | 130 | Stopped with Ctrl+C. The trace is kept |
 

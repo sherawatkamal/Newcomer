@@ -1,0 +1,79 @@
+▶ suite one
+  ✖ adds (0.84525ms)
+  ✔ ok (0.086875ms)
+✖ suite one (1.528667ms)
+✖ throws (0.199458ms)
+✖ deep (0.818542ms)
+ℹ tests 4
+ℹ suites 1
+ℹ pass 1
+ℹ fail 3
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 74.673042
+
+✖ failing tests:
+
+test at a.test.js:2:27
+✖ adds (0.84525ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  3 !== 4
+  
+      at TestContext.<anonymous> (/work/repo/a.test.js:2:49)
+      at Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+      at Test.run (node:internal/test_runner/test:1446:25)
+      at Test.start (node:internal/test_runner/test:1306:17)
+      at node:internal/test_runner/test:1949:81
+      at node:internal/per_context/primordials:567:39
+      at new Promise (<anonymous>)
+      at node:internal/per_context/primordials:558:3
+      at Suite.run (node:internal/test_runner/test:1949:23)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:363:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 3,
+    expected: 4,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at a.test.js:3:1
+✖ throws (0.199458ms)
+  TypeError [Error]: nope
+      at TestContext.<anonymous> (/work/repo/a.test.js:3:26)
+      at Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+      at Test.run (node:internal/test_runner/test:1446:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+      at Suite.postRun (node:internal/test_runner/test:1588:19)
+      at Suite.run (node:internal/test_runner/test:1967:10)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:363:3)
+
+test at a.test.js:4:1
+✖ deep (0.818542ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    {
+      a: 1,
+      b: [
+  +     1
+  -     2
+      ]
+    }
+  
+      at TestContext.<anonymous> (/work/repo/a.test.js:4:30)
+      at Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+      at Test.run (node:internal/test_runner/test:1446:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+      at Test.postRun (node:internal/test_runner/test:1588:19)
+      at Test.run (node:internal/test_runner/test:1511:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1018:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: { a: 1, b: [ 1 ] },
+    expected: { a: 1, b: [ 2 ] },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }

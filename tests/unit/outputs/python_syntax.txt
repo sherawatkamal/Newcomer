@@ -1,0 +1,4 @@
+  File "/work/repo/syn.py", line 2
+    print("a"
+         ^
+SyntaxError: '(' was never closed

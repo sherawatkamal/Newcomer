@@ -35,6 +35,10 @@ trap __save EXIT
 """
 
 
+class DiskLimitError(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class ShellResult:
     exit_code: int | None
@@ -105,7 +109,7 @@ class ShellSession:
                 await asyncio.wait({watching})
         seconds = time.monotonic() - started
         if result.stopped_by == "disk-limit":
-            raise RuntimeError("The container used too much disk space.")
+            raise DiskLimitError("The container used too much disk space.")
         cwd = await self._read(f"cat {_STATE}/cwd 2>/dev/null")
         self.cwd = _relative(cwd.strip())
         output = result.stdout + result.stderr

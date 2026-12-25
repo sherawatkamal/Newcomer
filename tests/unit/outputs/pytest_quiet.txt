@@ -1,0 +1,12 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+__________________________________ test_deep ___________________________________
+
+    def test_deep():
+>       {"a": 1}["key"]
+E       KeyError: 'key'
+
+test_a.py:12: KeyError
+=========================== short test summary info ============================
+FAILED test_a.py::test_deep - KeyError: 'key'
+1 failed in 0.01s

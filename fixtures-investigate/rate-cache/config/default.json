@@ -1,0 +1,4 @@
+{
+  "currencies": ["EUR", "USD", "JPY"],
+  "cacheMinutes": 15
+}

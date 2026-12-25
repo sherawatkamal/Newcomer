@@ -53,7 +53,17 @@ the other was `inconclusive`. Steps 5 and 6 are paused in favor of `investigate`
 
 ### `investigate`
 
-Stages 0 to 8 are in the plan. Stage 0 (foundations) is done.
+Stages 0 to 8 are in the plan. Stages 0 (foundations) and 1 (reproduce) are done.
+Stage 1 is fully deterministic: no model is called.
+
+- `newcomer investigate <path> --command "..."` runs the contract in two new containers.
+  `--show ID` shows a saved investigation, and `--json` all of it.
+- Events and outputs go to `~/.newcomer/investigations.db`. `EventStore` redacts
+  everything itself, and fingerprints are made from the saved text.
+- Its sample repos are in `fixtures-investigate/`, with the answers in
+  `tests/broken_answers.py`. The rules for `fixtures/` apply to them too.
+- After a failed command, check that the container still runs: if it is gone,
+  Docker's exit code looks like the command's own.
 
 ## Safety rules
 
@@ -240,7 +250,7 @@ silent for 8 seconds is stopped. The agent is told to use
 - Python 3.11 or newer, macOS and Linux. Managed with uv; built with hatchling.
 - Full type hints, mypy in strict mode, ruff, pytest. Few dependencies: the
   sandbox needs none, and the model client needs `httpx2`. `investigate` may add
-  Pydantic, and web packages only as an optional extra.
+  Pydantic and `packaging`, and web packages only as an optional extra.
 - asyncio throughout. Ctrl+C becomes a cancel, so `finally` blocks do the
   cleanup. Anything that creates or removes a container goes through
   `uninterrupted()`, so a second cancel can't cut it short.

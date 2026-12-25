@@ -1,0 +1,67 @@
+============================= test session starts ==============================
+platform linux -- Python 3.14.11, pytest-9.0.2, pluggy-1.7.0
+rootdir: /work/repo
+collected 5 items
+
+test_a.py FFFEF                                                          [100%]
+
+==================================== ERRORS ====================================
+__________________________ ERROR at setup of test_db ___________________________
+
+    @pytest.fixture
+>   def db(): raise ConnectionError("port 5432 refused")
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   ConnectionError: port 5432 refused
+
+test_a.py:9: ConnectionError
+=================================== FAILURES ===================================
+_____________________________ TestBill.test_total ______________________________
+
+self = <test_a.TestBill object at 0xffffb2419a90>
+
+    def test_total(self):
+>       assert total([1, 2]) == 3
+E       assert 4 == 3
+E        +  where 4 = total([1, 2])
+
+test_a.py:5: AssertionError
+_______________________________ test_param[a b] ________________________________
+
+n = 'a b'
+
+    @pytest.mark.parametrize("n", ["a b", "c - d"])
+>   def test_param(n): assert n == "x"
+                       ^^^^^^^^^^^^^^^
+E   AssertionError: assert 'a b' == 'x'
+E     
+E     - x
+E     + a b
+
+test_a.py:7: AssertionError
+______________________________ test_param[c - d] _______________________________
+
+n = 'c - d'
+
+    @pytest.mark.parametrize("n", ["a b", "c - d"])
+>   def test_param(n): assert n == "x"
+                       ^^^^^^^^^^^^^^^
+E   AssertionError: assert 'c - d' == 'x'
+E     
+E     - x
+E     + c - d
+
+test_a.py:7: AssertionError
+__________________________________ test_deep ___________________________________
+
+    def test_deep():
+>       {"a": 1}["key"]
+E       KeyError: 'key'
+
+test_a.py:12: KeyError
+=========================== short test summary info ============================
+FAILED test_a.py::TestBill::test_total - assert 4 == 3
+FAILED test_a.py::test_param[a b] - AssertionError: assert 'a b' == 'x'
+FAILED test_a.py::test_param[c - d] - AssertionError: assert 'c - d' == 'x'
+FAILED test_a.py::test_deep - KeyError: 'key'
+ERROR test_a.py::test_db - ConnectionError: port 5432 refused
+========================== 4 failed, 1 error in 0.02s ==========================

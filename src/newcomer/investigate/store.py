@@ -1,0 +1,172 @@
+"""Saves every event of an investigation at once, so that nothing is lost if it stops halfway."""
+
+import json
+import os
+import secrets
+import sqlite3
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from newcomer.errors import UserError
+from newcomer.investigate.schemas import (
+    Comparison,
+    Conclusion,
+    Environment,
+    Event,
+    Execution,
+    Investigation,
+    RepoProfile,
+    ReproductionSpec,
+    Run,
+)
+from newcomer.redact import safe
+
+DEFAULT_PATH = Path.home() / ".newcomer" / "investigations.db"
+SCHEMA_VERSION = 1
+WAIT_SECONDS = 10
+
+_TABLES = """
+CREATE TABLE events (
+  investigation_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  at TEXT NOT NULL,
+  type TEXT NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (investigation_id, seq)
+);
+CREATE TABLE outputs (
+  investigation_id TEXT NOT NULL,
+  execution_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  PRIMARY KEY (investigation_id, execution_id)
+);
+"""
+
+
+class EventStore:
+    """One SQLite file. Everything that goes in is redacted here, so no caller can forget it."""
+
+    def __init__(self, path: Path = DEFAULT_PATH) -> None:
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # Created first, so that nobody else can read it, not even for a moment.
+            os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+            self._db = sqlite3.connect(path, timeout=WAIT_SECONDS, isolation_level=None)
+        except (OSError, sqlite3.Error) as error:
+            raise UserError(f"Can't open {path}: {error}") from None
+        try:
+            with self._transaction():
+                (version,) = self._db.execute("PRAGMA user_version").fetchone()
+                if version == 0:
+                    for statement in _TABLES.split(";"):
+                        self._db.execute(statement)
+                    self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        except sqlite3.Error as error:
+            self._db.close()
+            raise UserError(f"Can't use {path} as a database: {error}") from None
+        if version > SCHEMA_VERSION:
+            self._db.close()
+            raise UserError(f"{path} was made by a newer version of Newcomer. Upgrade Newcomer to use it.")
+
+    @contextmanager
+    def _transaction(self) -> Iterator[None]:
+        # IMMEDIATE takes the write lock now, so nobody can use the same number in between.
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        self._db.execute("COMMIT")
+
+    def append(self, investigation_id: str, kind: str, data: dict[str, Any]) -> int:
+        """Saves an event and returns its number: 1, 2, 3, ... for each investigation."""
+        text = json.dumps(safe(data))
+        with self._transaction():
+            (seq,) = self._db.execute(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE investigation_id = ?", (investigation_id,)
+            ).fetchone()
+            self._db.execute(
+                "INSERT INTO events VALUES (?, ?, ?, ?, ?)",
+                (investigation_id, seq, datetime.now(UTC).isoformat(), kind, text),
+            )
+        return int(seq)
+
+    def save_output(self, investigation_id: str, execution_id: str, text: str) -> str:
+        """Returns the text as it was saved. Fingerprints use that, so that line numbers fit."""
+        saved = str(safe(text)).replace("\r\n", "\n")
+        with self._transaction():
+            self._db.execute("INSERT INTO outputs VALUES (?, ?, ?)", (investigation_id, execution_id, saved))
+        return saved
+
+    def output(self, investigation_id: str, execution_id: str) -> str | None:
+        row = self._db.execute(
+            "SELECT text FROM outputs WHERE investigation_id = ? AND execution_id = ?",
+            (investigation_id, execution_id),
+        ).fetchone()
+        return None if row is None else str(row[0])
+
+    def events(self, investigation_id: str, after: int = 0) -> list[Event]:
+        rows = self._db.execute(
+            "SELECT seq, at, type, data FROM events WHERE investigation_id = ? AND seq > ? ORDER BY seq",
+            (investigation_id, after),
+        )
+        return [
+            Event(investigation_id=investigation_id, seq=seq, at=at, type=kind, data=json.loads(data))
+            for seq, at, kind, data in rows
+        ]
+
+    def close(self) -> None:
+        self._db.close()
+
+    def __enter__(self) -> "EventStore":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+def new_id() -> str:
+    return f"inv-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+
+
+def read_investigation(store: EventStore, investigation_id: str) -> Investigation:
+    """Replays the events. Works the same for one that finished and one that was killed."""
+    events = store.events(investigation_id)
+    if not events or events[0].type != "investigation_started":
+        raise UserError(f"There is no investigation {investigation_id}.")
+    fields: dict[str, Any] = {"id": investigation_id, "created_at": events[0].at}
+    runs: dict[int, dict[str, Any]] = {}
+    for event in events:
+        data: dict[str, Any] = dict(event.data)
+        run = runs.setdefault(data["run"], {"number": data["run"]}) if "run" in data else {}
+        match event.type:
+            case "investigation_started":
+                fields |= {name: data[name] for name in ("repo", "snapshot_sha256", "notes")}
+            case "profile_recorded":
+                fields["profile"] = RepoProfile.model_validate(data["profile"])
+            case "contract_frozen":
+                fields["contract"] = ReproductionSpec.model_validate(data["contract"])
+                fields |= {"contract_sha256": data["sha256"], "given": data["given"]}
+            case "run_started":
+                run["container"] = data["container"]
+            case "command_finished":
+                run.setdefault("executions", []).append(Execution.model_validate(data["execution"]))
+            case "environment_recorded":
+                run["environment"] = Environment.model_validate(data["environment"])
+            case "failure_fingerprinted":
+                run |= {"fingerprint": data["fingerprint"], "expected": data["expected"]}
+            case "run_finished":
+                run |= {"status": data["status"], "detail": data["detail"]}
+            case "runs_compared":
+                fields["comparison"] = Comparison.model_validate(data["comparison"])
+            case "finished":
+                fields["conclusion"] = Conclusion.model_validate(data["conclusion"])
+    for run in runs.values():
+        run.setdefault("status", "unfinished")
+    fields["runs"] = [Run.model_validate(runs[number]) for number in sorted(runs)]
+    return Investigation.model_validate(fields)

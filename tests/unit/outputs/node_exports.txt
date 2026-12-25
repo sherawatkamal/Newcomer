@@ -1,0 +1,23 @@
+
+> stock-sheet@2.0.1 low
+> node low.js data/stock.csv
+
+node:internal/modules/cjs/loader:772
+      throw e;
+      ^
+
+Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: Package subpath './lib/sync' is not defined by "exports" in /work/repo/node_modules/csv-parse/package.json
+    at exportsNotFound (node:internal/modules/esm/resolve:282:10)
+    at packageExportsResolve (node:internal/modules/esm/resolve:630:9)
+    at resolveExports (node:internal/modules/cjs/loader:765:36)
+    at Module._findPath (node:internal/modules/cjs/loader:832:31)
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1596:27)
+    at wrapResolveFilename (node:internal/modules/cjs/loader:1145:27)
+    at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1169:10)
+    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1196:12)
+    at Module._load (node:internal/modules/cjs/loader:1370:5)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19) {
+  code: 'ERR_PACKAGE_PATH_NOT_EXPORTED'
+}
+
+Node.js v26.15.1

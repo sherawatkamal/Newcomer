@@ -1,0 +1,13 @@
+Traceback (most recent call last):
+  File "/work/repo/chain.py", line 2, in <module>
+    {}["a"]
+    ~~^^^^^
+KeyError: 'a'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/work/repo/chain.py", line 4, in <module>
+    raise ValueError("bad\nsecond line") from e
+ValueError: bad
+second line

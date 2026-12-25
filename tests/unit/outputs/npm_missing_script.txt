@@ -1,0 +1,5 @@
+npm error Missing script: "nope"
+npm error
+npm error To see a list of scripts, run:
+npm error   npm run
+npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-25T00_19_11_299Z-debug-0.log

@@ -24,6 +24,8 @@ class FrozenRepo:
         self.root = snapshot.root
         self.files: tuple[TrackedFile, ...] = tuple(snapshot.files)
         self.warnings: tuple[str, ...] = tuple(snapshot.warnings)
+        self._places: dict[str, tuple[int, int]] | None = None
+        """Where each file is in the archive. Filled when a file is read for the first time."""
         digest = hashlib.sha256()
         self._archive = tempfile.TemporaryFile()  # noqa: SIM115 (closed by close)
         try:
@@ -46,13 +48,12 @@ class FrozenRepo:
 
     def read(self, path: str) -> bytes:
         """The contents of one file. Raises KeyError if there is no such file, or it is a link."""
-        self._archive.seek(0)
-        with tarfile.open(fileobj=self._archive, mode="r:") as tar:
-            member = tar.getmember(path)
-            content = tar.extractfile(member) if member.isreg() else None
-            if content is None:
-                raise KeyError(path)
-            return content.read()
+        if self._places is None:
+            self._archive.seek(0)
+            with tarfile.open(fileobj=self._archive, mode="r:") as tar:
+                self._places = {file.name: (file.offset_data, file.size) for file in tar if file.isreg()}
+        offset, size = self._places[path]
+        return os.pread(self._archive.fileno(), size, offset)
 
     def close(self) -> None:
         self._archive.close()

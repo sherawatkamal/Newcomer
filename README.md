@@ -80,6 +80,28 @@ To run one command on a fresh copy of a repo, without a model:
 uv run newcomer path/to/repo --run "ls -la"
 ```
 
+## Investigate a failing command
+
+> **Being built.** It can reproduce a failure, but not explain or repair it yet.
+
+```sh
+uv run newcomer investigate path/to/repo --command "npm test" --expect "503 !== 500"
+```
+
+This finds the setup commands in the project's files, then runs the setup and the
+failing command twice, each time in a new container. It says whether the command
+fails there, and whether it fails in the same way both times. No model is used.
+
+Python projects with pip and Node projects with npm are supported. For others, give
+the setup commands yourself with `--setup`. `--expect` is part of the error you see,
+so that another error isn't mistaken for it.
+
+The exit code is 1 if the failure was reproduced, 5 if it wasn't or the answer isn't
+clear, 4 if something needed isn't available, and 2 for an error.
+
+The results and the output of the commands are saved on your computer, in
+`~/.newcomer/investigations.db`. `--show` with an investigation's ID shows one again.
+
 ## Safety
 
 The repo's code runs only inside the container, which gets no host folders, no

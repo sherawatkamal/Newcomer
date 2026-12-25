@@ -2,7 +2,6 @@ import argparse
 import asyncio
 import math
 import shutil
-import signal
 import sys
 import traceback
 from collections.abc import Callable, Sequence
@@ -10,6 +9,14 @@ from pathlib import Path
 
 from newcomer.agent.newcomer import AgentLimits
 from newcomer.agent.run import TestReport, test_readme
+from newcomer.cli_common import (
+    EXIT_ERROR,
+    EXIT_OUTPUT_CLOSED,
+    StopOnSignals,
+    add_limits,
+    positive_float,
+    positive_int,
+)
 from newcomer.errors import UserError
 from newcomer.models.ollama import prepare_ollama
 from newcomer.models.openai_compatible import OpenAICompatibleProvider, is_on_this_computer
@@ -26,14 +33,11 @@ from newcomer.sandbox.run_command import run_command_in_sandbox
 from newcomer.sandbox.types import SandboxLimits
 from newcomer.terminal import OutputClosedError, log, write_output
 
-EXIT_ERROR = 2
 EXIT_TIMEOUT = 124
 EXIT_DISK_LIMIT = 125
-EXIT_OUTPUT_CLOSED = 128 + signal.SIGPIPE
 
 OUT_HELP = "where to save reports (default: ~/.newcomer/reports)"
 
-DEFAULTS = SandboxLimits()
 AGENT_DEFAULTS = AgentLimits()
 DEFAULT_RUN_TIMEOUT = 600.0
 DEFAULT_STEP_TIMEOUT = AGENT_DEFAULTS.command_seconds
@@ -62,7 +66,7 @@ async def _run(args: argparse.Namespace) -> int:
         # Room for copying files in before the command's own clock starts.
         lifetime_seconds=math.ceil(timeout) + 600,
     )
-    stop = _StopOnSignals()
+    stop = StopOnSignals()
     try:
         if args.run is None:
             return await _test_readme(args, limits, timeout)
@@ -144,10 +148,10 @@ def _rebuild_report(argv: Sequence[str]) -> int:
 
 
 def _investigate(argv: Sequence[str]) -> int:
-    raise UserError(
-        "newcomer investigate isn't available yet.\n"
-        "To test a folder that is itself called investigate: newcomer ./investigate"
-    )
+    # Loaded only when used, so that testing a README doesn't need it.
+    from newcomer.investigate.command import investigate
+
+    return investigate(argv)
 
 
 _SUBCOMMANDS: dict[str, Callable[[Sequence[str]], int]] = {
@@ -162,25 +166,6 @@ async def _show(report: TestReport, markdown: Path) -> None:
     await write_output(render_terminal(report, str(markdown), width), "stdout")
 
 
-class _StopOnSignals:
-    """Turns Ctrl+C and friends into a cancel, so cleanup code always gets to run."""
-
-    def __init__(self) -> None:
-        self.exit_code: int | None = None
-        self._task = asyncio.current_task()
-        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            asyncio.get_running_loop().add_signal_handler(number, self._stop, number)
-
-    def _stop(self, number: signal.Signals) -> None:
-        if self.exit_code is not None:
-            log("Still removing the container, please wait")
-            return
-        self.exit_code = 128 + number
-        log(f"{number.name}: stopping and removing the container")
-        if self._task:
-            self._task.cancel()
-
-
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="newcomer",
@@ -189,6 +174,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         epilog="Exit codes: 0 passed, 1 stuck, 2 error, 3 passed with README gaps, 4 blocked, "
         "5 inconclusive. With --run: the command's own code. "
         "To rebuild a report from a saved log: newcomer report LOG. "
+        "To reproduce a failing command: newcomer investigate --help. "
         "To test a folder that is itself called report or investigate: newcomer ./report",
         allow_abbrev=False,
     )
@@ -210,79 +196,44 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--context",
         metavar="TOKENS",
-        type=_positive_int,
+        type=positive_int,
         default=32768,
         help="context window (default %(default)s)",
     )
     parser.add_argument(
         "--seed",
         metavar="N",
-        type=_positive_int,
+        type=positive_int,
         default=1,
         help="sent to the model server, which may ignore it (default %(default)s)",
     )
     parser.add_argument(
         "--max-steps",
         metavar="N",
-        type=_positive_int,
+        type=positive_int,
         default=AGENT_DEFAULTS.max_steps,
         help="default %(default)s",
     )
     parser.add_argument(
         "--max-minutes",
         metavar="N",
-        type=_positive_float,
+        type=positive_float,
         default=AGENT_DEFAULTS.max_seconds / 60,
         help="time limit for the agent (default %(default)g)",
     )
     parser.add_argument(
         "--reply-timeout",
         metavar="SECONDS",
-        type=_positive_float,
+        type=positive_float,
         default=300.0,
         help="time limit for one model reply (default %(default)g)",
     )
     parser.add_argument(
         "--timeout",
         metavar="SECONDS",
-        type=_positive_float,
+        type=positive_float,
         default=None,
         help="time limit for one command (default 300, or 600 with --run)",
     )
-    parser.add_argument(
-        "--cpus", metavar="N", type=_positive_float, default=DEFAULTS.cpus, help="default %(default)s"
-    )
-    parser.add_argument(
-        "--memory",
-        metavar="MB",
-        type=_positive_int,
-        default=None,
-        help="default: 65%% of what Docker has, up to 4096",
-    )
-    parser.add_argument(
-        "--processes", metavar="N", type=_positive_int, default=DEFAULTS.processes, help="default %(default)s"
-    )
-    parser.add_argument(
-        "--disk",
-        metavar="MB",
-        type=_positive_int,
-        default=DEFAULTS.disk_mb,
-        help="checked every few seconds (default %(default)s)",
-    )
+    add_limits(parser)
     return parser.parse_args(argv)
-
-
-def _positive_float(text: str) -> float:
-    try:
-        number = float(text)
-    except ValueError:
-        number = math.nan
-    if not (math.isfinite(number) and number > 0):
-        raise argparse.ArgumentTypeError(f'must be a positive number, got "{text}"')
-    return number
-
-
-def _positive_int(text: str) -> int:
-    if not text.isdecimal() or int(text) == 0:
-        raise argparse.ArgumentTypeError(f'must be a positive whole number, got "{text}"')
-    return int(text)

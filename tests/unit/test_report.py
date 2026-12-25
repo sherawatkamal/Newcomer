@@ -1,5 +1,6 @@
 import json
 import re
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -281,6 +282,13 @@ def test_things_that_look_like_secrets_are_hidden(text: str, expected: str) -> N
 )
 def test_ordinary_text_is_left_alone(text: str) -> None:
     assert redact(text) == text
+
+
+def test_one_very_long_line_does_not_take_minutes() -> None:
+    started = time.monotonic()
+    for line in ("a" * 200_000, "word.word-" * 20_000, '{"x":1,"y":"z"},' * 12_000):
+        assert redact(line) == line
+    assert time.monotonic() - started < 15
 
 
 def test_nothing_secret_or_harmful_is_saved_or_shown(tmp_path: Path) -> None:
