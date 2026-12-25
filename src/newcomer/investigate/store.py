@@ -7,7 +7,7 @@ import sqlite3
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -79,6 +79,10 @@ def _create_private(path: Path) -> None:
         os.link(name, path)
     except FileExistsError:
         pass  # Someone else was faster.
+    except OSError:
+        # Some drives have no links, such as exFAT. An existing file is still never opened.
+        with suppress(FileExistsError):
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
     finally:
         os.unlink(name)
 

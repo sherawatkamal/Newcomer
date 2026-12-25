@@ -1,3 +1,4 @@
+import errno
 import os
 import signal
 import sqlite3
@@ -100,6 +101,19 @@ def test_opening_it_again_does_not_drop_the_lock_of_a_writer(
         process = subprocess.run([sys.executable, "-c", other, str(path)], capture_output=True, text=True)
         assert "database is locked" in process.stderr, "another process must be kept out"
     assert [file.name for file in tmp_path.iterdir()] == ["db"], "nothing else is left behind"
+
+
+def test_a_drive_without_hard_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def link(*_: object) -> None:
+        raise OSError(errno.ENOTSUP, "Operation not supported")
+
+    monkeypatch.setattr(os, "link", link)
+    path = tmp_path / "db"
+    for number in (1, 2):
+        with EventStore(path) as store:
+            assert store.append("one", "note", {}) == number
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert [file.name for file in tmp_path.iterdir()] == ["db"]
 
 
 def test_events_survive_kill_9(tmp_path: Path) -> None:
