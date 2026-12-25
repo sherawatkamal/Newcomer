@@ -359,6 +359,10 @@ class Laboratory:
     def experiments_left(self) -> int:
         return self.budget.max_experiments - self._counted
 
+    def runs_nothing_new(self, proposal: Proposal) -> bool:
+        """Whether the same thing was tried before. Then it costs nothing to ask again."""
+        return duplicate_key(proposal) in self._first
+
     @property
     def results(self) -> list[tuple[Proposal, ExperimentResult]]:
         return list(self._results)

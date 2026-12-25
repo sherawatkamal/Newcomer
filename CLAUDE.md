@@ -73,6 +73,8 @@ Stages 0 to 8 are in the plan. Stages 0 (foundations), 1 (reproduce), 2 (experim
   and must not hint at the sample repos: tune it only on other projects.
 - The same change runs once. Each hypothesis judges it by its own prediction, and a prediction written
   after the result was known decides nothing.
+- A failed prediction makes a hypothesis `weakened`, never refuted. `builds_on` repeats an earlier
+  experiment's changes in a clean container; every change is in the record.
 - `tests/live/investigate.py` evaluates the agent on the broken repos. Its rubric is written before the
   runs, and results are never replaced.
 - In a container of the base image, `docker diff` lists every repo file as added. Compare

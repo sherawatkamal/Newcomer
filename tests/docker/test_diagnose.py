@@ -62,7 +62,7 @@ def test_an_investigation_that_changes_its_mind(tmp_path: Path) -> None:
     assert "exp1 for H1: original_failure, prediction contradicted" in model.received[2]
     assert "exp2 for H2: target_passes, prediction met" in model.received[4]
     assert found.diagnosis and found.diagnosis.outcome == "intervention_validated"
-    assert [state.status for state in found.hypotheses] == ["refuted", "intervention_validated"]
+    assert [state.status for state in found.hypotheses] == ["weakened", "intervention_validated"]
     assert exit_code(found) == 1
     assert (root / "table.js").read_text() == FILES["table.js"]
 

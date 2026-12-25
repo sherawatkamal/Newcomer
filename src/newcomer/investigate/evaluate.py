@@ -1,5 +1,6 @@
 """Decides what an experiment showed. Pure functions: the same records always give the same answer."""
 
+import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 
 from newcomer.investigate.fingerprint import compare
@@ -27,6 +28,14 @@ COULD_NOT_RUN = {
     "budget_exhausted", "duplicate", "cancelled",
 }  # fmt: skip
 """Outcomes that say nothing about a hypothesis."""
+
+_UNAVAILABLE = re.compile(
+    r"connection refused|ECONNREFUSED|could not (?:connect|resolve)|name resolution|ENOTFOUND|EAI_AGAIN"
+    r"|ETIMEDOUT|connect\w* timed out|unauthori[sz]ed|forbidden|access denied|\b40[13]\b|credential|password"
+    r"|secret|licen[cs]e|docker daemon|(?:api|access|private|auth)[ _-]?(?:key|token)|_(?:key|token)\b",
+    re.IGNORECASE,
+)
+"""Words for what a project can't give itself: a service, an account, a key. A missing package isn't."""
 
 
 def judge_target(
@@ -78,6 +87,14 @@ def judge_output(
     if expectation.exit_code not in (None, execution.exit_code):
         reason = f"The exit code is {execution.exit_code}, not {expectation.exit_code}."
         return "observed", "contradicted", reason
+    if expectation.exit_code is None and execution.exit_code != 0:
+        # An error often repeats the command, and with it the text that is looked for. And a command
+        # that broke off may not have got as far as printing it.
+        reason = (
+            f"The observation itself failed with exit code {execution.exit_code}, which was not predicted. "
+            "So its output decides nothing."
+        )
+        return "insufficient_evidence", "undecided", reason
     if expectation.lacks and expectation.lacks in output:
         return "observed", "contradicted", f"The output contains {expectation.lacks!r}."
     missing = expectation.contains and expectation.contains not in output
@@ -117,7 +134,11 @@ def check_prediction(
 def hypothesis_status(
     results: Sequence[tuple[Proposal, ExperimentResult]],
 ) -> tuple[HypothesisStatus, str]:
-    """From all its experiments together, so that the order in which they finish doesn't matter."""
+    """From all its experiments together, so that the order in which they finish doesn't matter.
+
+    A failed prediction shows that this change isn't enough, or that this observation was wrong. The
+    cause can still be right, so nothing here refutes a hypothesis as a whole.
+    """
     valid = [(p, r) for p, r in results if r.outcome not in COULD_NOT_RUN]
     removed = [
         r.experiment_id
@@ -131,10 +152,19 @@ def hypothesis_status(
         if against:
             reason += f" But {', '.join(against)} came out against the prediction."
         return "intervention_validated", reason
+    failed_changes = [
+        r.experiment_id for p, r in valid if r.prediction == "contradicted" and p.action.kind == "intervene"
+    ]
+    if support and not failed_changes:
+        reason = f"{', '.join(support)} came out as predicted."
+        if against:
+            reason += f" But {', '.join(against)} came out against the prediction."
+        return "supported", reason
     if against:
-        return "refuted", f"{', '.join(against)} came out against the prediction."
-    if support:
-        return "supported", f"{', '.join(support)} came out as predicted."
+        return "weakened", (
+            f"{', '.join(against)} came out against the prediction. That speaks against what was tried, "
+            "not against every form of this hypothesis."
+        )
     return "proposed", "No experiment has decided anything yet."
 
 
@@ -142,14 +172,14 @@ def judge_claim(
     claim: DiagnosisClaim,
     statuses: Mapping[str, HypothesisStatus],
     results: Sequence[tuple[Proposal, ExperimentResult]],
-    is_saved_output: Callable[[str], bool],
+    saved_output: Callable[[str], str | None],
 ) -> tuple[DiagnosisOutcome | None, str]:
     """The outcome of an investigation that the model wants to end, or None and what is missing.
 
     The model's explanation counts for nothing here. Only experiments do.
     """
     done = {result.experiment_id: (proposal, result) for proposal, result in results}
-    unknown = [name for name in claim.evidence if name not in done and not is_saved_output(name)]
+    unknown = [name for name in claim.evidence if name not in done and saved_output(name) is None]
     if unknown:
         return None, f"There is no experiment or output called {', '.join(unknown)}. Cite ids that you saw."
     if claim.conclusion == "no_diagnosis":
@@ -157,13 +187,15 @@ def judge_claim(
     if not claim.evidence:
         return None, "Cite the ids of the experiments or outputs that show it, in evidence."
     if claim.conclusion == "blocked":
-        return "blocked", "The agent says that something it needs isn't available here."
+        return _judge_blocked(claim, done, saved_output)
     name = claim.hypothesis_id
     if name is None or name not in statuses:
         return None, f"There is no hypothesis {name}. Yours are: {', '.join(statuses) or 'none'}."
     status = statuses[name]
     if status not in ("intervention_validated", "supported"):
-        return None, f"{name} is only {status}. No experiment came out in its favor."
+        backed = [n for n, s in statuses.items() if s in ("intervention_validated", "supported")]
+        others = f" Experiments do support: {', '.join(backed)}." if backed else ""
+        return None, f"{name} is only {status}. No experiment came out in its favor.{others}"
     own = [
         result.experiment_id
         for proposal, result in results
@@ -180,6 +212,34 @@ def judge_claim(
     return "intervention_validated", (
         f"The change that {name} calls for removed the original failure, as predicted. This is strong "
         "evidence, not proof of a unique root cause, and not a verified repair."
+    )
+
+
+def _judge_blocked(
+    claim: DiagnosisClaim,
+    done: Mapping[str, tuple[Proposal, ExperimentResult]],
+    saved_output: Callable[[str], str | None],
+) -> tuple[DiagnosisOutcome | None, str]:
+    """Only if the failing command's own output names what is missing, as something from outside."""
+    needed = claim.unavailable.strip()
+    if len(needed) < 3:
+        return (
+            None,
+            "Name what is not available in unavailable, exactly as the failing command's output does.",
+        )
+    for name in claim.evidence:
+        output = saved_output(f"{name}-target" if name in done else name)
+        if output is None or not (name in done or name.endswith("-target")):
+            continue
+        for line in output.split("\n"):
+            if needed in line and _UNAVAILABLE.search(line):
+                return "blocked", (
+                    f"The failing command needs {needed}, which isn't available: {line.strip()[:200]!r}. "
+                    "Whether the project should need it, this doesn't show."
+                )
+    return None, (
+        f"No cited output of the failing command shows that {needed} is a service, account or key that isn't "
+        "available. If you can't show it, finish with no_diagnosis."
     )
 
 

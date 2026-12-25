@@ -81,7 +81,7 @@ were printed. "Raw" means as saved: secrets and control codes are already remove
 |---|---|
 | `proposed` | The model suggested it. Nothing has been tested. |
 | `supported` | An observation came out as predicted. |
-| `refuted` | A valid experiment came out against the prediction. |
+| `weakened` | A valid experiment came out against its prediction. That speaks against this change or this observation, not against every form of the hypothesis, so it can still be validated. (Until stage 4 this was called `refuted`.) |
 | `intervention_validated` | Changing the suspected cause removed the original failure. This is evidence, not proof of a unique root cause: another change might remove it too. |
 | `repair_verified` | A patch based on it met the reproduction contract in a new container. |
 
@@ -119,8 +119,10 @@ What the failing command did after a change, decided by code:
 
 A prediction is `contradicted` only by what is certain: the original failure is there
 although it should be gone, or the command passes although it should fail as before. A
-different failure leaves it `undecided`. A hypothesis's status is computed from all its
-experiments together, so the order in which they finish doesn't matter.
+different failure leaves it `undecided`. An observation that fails with an exit code nobody
+predicted is `insufficient_evidence`: its error may only repeat the text that was looked for.
+A hypothesis's status is computed from all its experiments together, so the order in which they
+finish doesn't matter. A failed change outweighs an observation in favor; a failed observation doesn't.
 
 Limits, each with a flag: number of experiments, time for each change or observation, and
 time for everything after the reproduction. The failing command keeps the contract's limit.
@@ -158,6 +160,7 @@ The same change, or the same observation, runs once per investigation. Every hyp
 asked for it in that round refers to the one run (`duplicate_of`) and is judged by its own prediction. If the
 result was already known when the prediction was written, the prediction stays `undecided`: it
 could no longer fail. Asking again for the same hypothesis with the same prediction is a `duplicate`.
+What runs nothing new costs no experiment and no round.
 Nothing is shared between investigations, so the files, the image and the contract are always the same.
 
 ## The Diagnostic Agent
@@ -172,6 +175,11 @@ A loop in `agent.py` around one conversation with the model. The prompt and tool
 3. All experiments of one reply are one round and run at the same time, up to two at once.
 4. It sees what our code decided about each, and goes on as it likes. There is no fixed order.
 
+- `builds_on` takes over the changes of an earlier experiment and adds more, for example after a
+  `different_failure`. The new experiment still starts from the clean image, and its record lists
+  every change.
+- A missing `hypothesis_id` is filled in only if the call names exactly one hypothesis elsewhere: in
+  a description, or through the experiments it cites. The model is told. Otherwise it is refused.
 - No experiment before there are two hypotheses, so that something is compared.
 - A refused call says why. A call may be repeated once; after that it is refused. Four
   replies in a row without a usable call end the investigation, and so do three refused claims.
@@ -186,8 +194,8 @@ A loop in `agent.py` around one conversation with the model. The prompt and tool
 | `intervention_validated` | 1 | A change that the hypothesis calls for removed the failure, as predicted. Not proof of the only cause, and not a verified repair. |
 | `evidence_supported` | 1 | Only observations support it |
 | `inconclusive` | 5 | No explanation is supported |
-| `budget_exhausted` | 5 | Rounds, replies, time or context ran out |
-| `blocked` | 4 | The agent says that something isn't available. Not checked by our code. |
+| `budget_exhausted` | 5 | Rounds, experiments, replies, time or context ran out. Also if the model breaks or gets stuck after that. |
+| `blocked` | 4 | The failing command's own output names a service, account or key that isn't available. Whether the project should need it, our code can't tell. |
 | `error` | 2 | The model or Docker broke, or the model made no usable calls |
 | `cancelled` | 130 | Stopped |
 

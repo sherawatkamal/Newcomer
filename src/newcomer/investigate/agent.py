@@ -25,6 +25,7 @@ from newcomer.investigate.experiments import (
     ExperimentsStopped,
     Laboratory,
     ProposalError,
+    duplicate_key,
     open_laboratory,
 )
 from newcomer.investigate.schemas import (
@@ -39,6 +40,7 @@ from newcomer.investigate.schemas import (
     ExperimentBudget,
     ExperimentResult,
     Hypothesis,
+    Intervene,
     Proposal,
     Run,
     reasons,
@@ -78,6 +80,7 @@ async def diagnose(
     deadline = asyncio.get_running_loop().time() + budget.total_seconds
     usage = _Usage()
     laboratory: Laboratory | None = None
+    agent: _Agent | None = None
 
     def record(outcome: DiagnosisOutcome, reason: str, claim: DiagnosisClaim | None = None) -> Diagnosis:
         diagnosis = Diagnosis(outcome=outcome, reason=reason, claim=claim)
@@ -98,6 +101,12 @@ async def diagnose(
         )
         return f" By then, experiments had validated {', '.join(proven)}." if proven else ""
 
+    def broke(reason: str) -> Diagnosis:
+        """A run whose budget is used up ends for that reason, whatever goes wrong after that."""
+        if used_up := agent.used_up() if agent else "":
+            return record("budget_exhausted", f"{used_up} Then: {reason}{standing()}")
+        return record("error", f"{reason}{standing()}")
+
     timer = asyncio.timeout_at(deadline)
     try:
         async with AsyncExitStack() as stack, timer:
@@ -117,20 +126,22 @@ async def diagnose(
         record("cancelled", f"It was stopped before it finished.{standing()}")
         raise
     except _Stopped as stop:
+        if stop.outcome == "error":
+            return broke(str(stop))
         return record(stop.outcome, f"{stop}{standing()}")
     except ExperimentsStopped as error:
         return record("inconclusive", f"No experiment could be compared with the failure. {error}")
     except ContextFullError as error:
         return record("budget_exhausted", f"{error}{standing()}")
     except ModelError as error:
-        return record("error", f"The model failed: {error}{standing()}")
+        return broke(f"The model failed: {error}")
     except sqlite3.Error:
         raise  # nothing can be saved any more
     except (RuntimeError, OSError) as error:  # a TimeoutError is an OSError too
         if timer.expired():
             minutes = f"{budget.total_seconds / 60:g} minutes"
             return record("budget_exhausted", f"The {minutes} for the investigation were over.{standing()}")
-        return record("error", f"The investigation broke: {error or type(error).__name__}{standing()}")
+        return broke(f"The investigation broke: {error or type(error).__name__}")
     return record(outcome, reason, claim)
 
 
@@ -179,6 +190,14 @@ class _Agent:
     last_round: list[str] = field(default_factory=list)
     accepted: tuple[DiagnosisOutcome, str, DiagnosisClaim] | None = None
     rejected_claims: int = 0
+
+    def used_up(self) -> str:
+        """Which limit leaves no more experiments, or nothing."""
+        if self.usage.rounds >= self.budget.max_rounds:
+            return f"All {self.budget.max_rounds} rounds of experiments were used."
+        if self.laboratory.experiments_left <= 0:
+            return "All experiments of the budget were used."
+        return ""
 
     async def work(self) -> tuple[DiagnosisOutcome, str, DiagnosisClaim]:
         conversation = self.provider.start(DIAGNOSTIC_AGENT, TOOLS)
@@ -241,7 +260,7 @@ class _Agent:
             try:
                 arguments, notes[position] = self._check_call(call)
                 if call.name in ("test_change", "observe"):
-                    round_[position] = self._proposal(call.name, arguments, len(round_))
+                    round_[position] = self._proposal(call.name, arguments, list(round_.values()))
                     continue
                 content, summary = getattr(self, f"_{call.name}")(arguments)
             except _Refused as refusal:
@@ -277,6 +296,15 @@ class _Agent:
         note = ""
         if ignored := [name for name in call.arguments if name not in known]:
             note = f"\nIgnored: {', '.join(ignored)}. {call.name} only has: {', '.join(known)}."
+        if "hypothesis_id" in known and not arguments.get("hypothesis_id"):
+            if name := self._hypothesis_meant(call.arguments):
+                arguments["hypothesis_id"] = name
+                note += f"\nThe hypothesis_id was missing. Your call refers only to {name}, so it was used."
+            elif call.name != "finish":
+                known_ones = ", ".join(self._open()) or "none so far"
+                raise _Refused(f"{call.name} needs hypothesis_id. Your hypotheses: {known_ones}.{note}")
+            else:
+                arguments["hypothesis_id"] = ""
         if missing := [name for name in tool.parameters["required"] if name not in arguments]:
             raise _Refused(f"{call.name} also needs: {', '.join(missing)}.{note}")
         # Looking again is fine once, because old replies are shortened when the context fills up.
@@ -288,10 +316,36 @@ class _Agent:
             )
         return arguments, note
 
+    def _hypothesis_meant(self, arguments: Mapping[str, Any]) -> str:
+        """The one hypothesis that a call without an id refers to in other words. Nothing if it names
+        none or several: then only the model can say."""
+        if arguments.get("conclusion") in ("no_diagnosis", "blocked"):
+            return ""  # these are about no hypothesis
+        tests = {result.experiment_id: proposal.hypothesis_id for proposal, result in self.laboratory.results}
+        cited = arguments.get("evidence")
+        named = [str(name) for name in cited] if isinstance(cited, list) else []
+        if isinstance(earlier := arguments.get("builds_on"), str):
+            named.append(earlier)
+        meant = {tests[name] for name in named if name in tests}
+        # Models like to add a description, such as "Test H1: a newer version".
+        words = {
+            word
+            for key, value in arguments.items()
+            if isinstance(value, str) and key not in ("command", "expect_contains", "expect_lacks")
+            for word in re.findall(r"[\w-]+", value)
+        }
+        meant |= words & set(self.laboratory.statuses)
+        return meant.pop() if len(meant) == 1 else ""
+
+    def _open(self) -> list[str]:
+        return [name for name in self.laboratory.statuses if name not in self.abandoned]
+
     # --- Looking ---
 
     def _read_file(self, arguments: dict[str, Any]) -> tuple[str, str]:
         path = str(arguments["path"]).removeprefix("./")
+        if {"node_modules", "site-packages"} & set(path.split("/")):
+            raise _Refused("Installed packages aren't files of the project. Look at them with observe.")
         text = _text_of(self.baseline.repo, path)
         shown, first, last, total = _part(text, arguments.get("first_line", 1), MAX_SHOWN)
         self.usage.files_read += 1
@@ -370,7 +424,7 @@ class _Agent:
 
     def _known_hypothesis(self, arguments: dict[str, Any]) -> str:
         name = str(arguments["hypothesis_id"])
-        open_ones = [known for known in self.laboratory.statuses if known not in self.abandoned]
+        open_ones = self._open()
         if name in self.abandoned:
             raise _Refused(f"You abandoned {name}. Open hypotheses: {', '.join(open_ones) or 'none'}.")
         if name not in open_ones:
@@ -382,19 +436,18 @@ class _Agent:
 
     # --- Experiments ---
 
-    def _proposal(self, tool: str, arguments: dict[str, Any], before: int) -> Proposal:
+    def _proposal(self, tool: str, arguments: dict[str, Any], round_: Sequence[Proposal]) -> Proposal:
         """Refuses what can't work before it costs anything."""
         name = self._known_hypothesis(arguments)
         if len(self.laboratory.statuses) < MIN_HYPOTHESES:
             raise _Refused(
                 "Propose at least one alternative explanation first, so that you can compare them."
             )
-        if self.usage.rounds >= self.budget.max_rounds:
-            raise _Refused(f"All {self.budget.max_rounds} rounds of experiments are used. Call finish now.")
-        if self.laboratory.experiments_left - before <= 0:
-            raise _Refused("All experiments of the budget are used. Call finish now.")
+        earlier = self._changes_of(str(arguments["builds_on"])) if arguments.get("builds_on") else ()
         try:
-            proposal = Proposal.model_validate(_as_proposal(tool, name, arguments))
+            proposal = Proposal.model_validate(
+                _as_proposal(tool, name, arguments, earlier, self.baseline.profile.languages)
+            )
         except ValueError as error:
             text = re.sub(r"\b(?:action|expectation)\.(?:\w+\.)?", "", reasons(error))
             raise _Refused(f"{text}.") from None
@@ -402,7 +455,21 @@ class _Agent:
             raise _Refused(violations[0].reason)
         if proposal.action.kind == "intervene":
             self._check_edits([change for change in proposal.action.changes if isinstance(change, Edit)])
+        # What ran before runs only once, so it costs no round and no experiment.
+        if not self.laboratory.runs_nothing_new(proposal):
+            if used_up := self.used_up():
+                raise _Refused(f"{used_up} Call finish now.")
+            new = {duplicate_key(one) for one in round_ if not self.laboratory.runs_nothing_new(one)}
+            if duplicate_key(proposal) not in new and self.laboratory.experiments_left <= len(new):
+                raise _Refused("All experiments of the budget were used. Call finish now.")
         return proposal
+
+    def _changes_of(self, name: str) -> tuple[Change, ...]:
+        """All changes of an earlier experiment. Its container is gone: they are made again."""
+        for proposal, result in self.laboratory.results:
+            if result.experiment_id == name and isinstance(proposal.action, Intervene):
+                return proposal.action.changes
+        raise _Refused(f"builds_on must name an earlier experiment made with test_change, not {name!r}.")
 
     def _check_edits(self, edits: Sequence[Edit]) -> None:
         contents: dict[str, bytes] = {}
@@ -413,7 +480,7 @@ class _Agent:
                 raise _Refused(
                     f"The text in old occurs {count} times in {edit.path}, and must occur exactly once. "
                     + (
-                        "Copy it exactly from read_file."
+                        "Copy it exactly from read_file, or use builds_on if an experiment put it there."
                         if not count
                         else "Include more of the text around it."
                     )
@@ -421,8 +488,9 @@ class _Agent:
             contents[edit.path] = content.replace(edit.old.encode(), edit.new.encode())
 
     async def _experiment(self, proposals: Mapping[int, Proposal]) -> list[tuple[int, str, str]]:
-        self.usage.rounds += 1
-        if self.usage.rounds > 1:
+        new = any(not self.laboratory.runs_nothing_new(proposal) for proposal in proposals.values())
+        self.usage.rounds += new
+        if new and self.usage.rounds > 1:
             # Only what can be seen: what came before, and what the agent did about it.
             self.recorder.record(
                 "investigation_replanned",
@@ -431,7 +499,8 @@ class _Agent:
                 hypotheses=self.news,
                 testing=[proposal.hypothesis_id for proposal in proposals.values()],
             )
-        self.news = []
+        if new:
+            self.news = []
         self.log(f"Agent: round {self.usage.rounds}, {len(proposals)} experiments")
         results = await self.laboratory.run_round(list(proposals.values()))
         self.last_round = [f"{r.experiment_id}: {r.outcome}, prediction {r.prediction}" for r in results]
@@ -447,8 +516,32 @@ class _Agent:
                 f"{result.experiment_id} for {result.hypothesis_id}: {result.outcome}, prediction "
                 f"{result.prediction}. {result.hypothesis_id} is now {status}."
             )
-            replies.append((position, f"{summary}\n{result.reason}\n{self._shown(result)}\n{left}", summary))
+            parts = [summary, result.reason, *self._advice(result), self._shown(result), left]
+            replies.append((position, "\n".join(parts), summary))
         return replies
+
+    def _advice(self, result: ExperimentResult) -> list[str]:
+        """What follows from the result, and is easily missed."""
+        name = result.duplicate_of or result.experiment_id
+        if result.outcome == "different_failure" and result.fingerprint:
+            parts = [
+                "The original error no longer shows. It may be repaired, or your change may have broken "
+                "something before the program gets that far. This is the new error:"
+            ]
+            for failure in result.fingerprint.failures[:3]:
+                where = f" at {failure.location.path}:{failure.location.line}" if failure.location else ""
+                test = f"{failure.test}: " if failure.test else ""
+                parts.append(f"  {test}{failure.error_type}: {failure.raw_message[:500]}{where}")
+            parts.append(
+                f"If the change was right but not enough, call test_change with builds_on {name} and only "
+                "what is still missing."
+            )
+            return parts
+        if result.prediction == "contradicted":
+            return [
+                f"Only this prediction failed. If {result.hypothesis_id} can hold in another form, test that."
+            ]
+        return []
 
     def _shown(self, result: ExperimentResult) -> str:
         """The output of the last command that ran, which is the one that decided."""
@@ -487,24 +580,30 @@ class _Agent:
             raise _Refused(
                 "With the conclusion diagnosis, hypothesis_id must name the hypothesis that holds."
             )
-        open_ones = {n: s for n, s in self.laboratory.statuses.items() if n not in self.abandoned}
+        open_ones = {name: self.laboratory.statuses[name] for name in self._open()}
         store = self.recorder.store
         outcome, reason = judge_claim(
             claim,
             open_ones,
             self.laboratory.results,
-            lambda name: store.output(self.recorder.id, name) is not None,
+            lambda name: store.output(self.recorder.id, name),
         )
-        can_test = self.usage.rounds < self.budget.max_rounds and self.laboratory.experiments_left > 0
-        if outcome in ("evidence_supported", "inconclusive") and can_test and not self._changed_something():
+        used_up = self.used_up()
+        untested = not used_up and not self._changed_something()
+        if outcome in ("evidence_supported", "inconclusive") and untested:
             outcome = None
             reason = "No experiment has changed anything yet. Test a cause with test_change first."
         self.recorder.record("diagnosis_claimed", claim=claim, accepted=outcome is not None, reason=reason)
         if outcome is None:
             self.rejected_claims += 1
             if self.rejected_claims >= MAX_REJECTED_CLAIMS:
-                raise _Stopped("inconclusive", f"The agent kept claiming what nothing showed. {reason}")
+                why = f"The agent kept claiming what nothing showed. {reason}"
+                if used_up:
+                    raise _Stopped("budget_exhausted", f"{used_up} {why}")
+                raise _Stopped("inconclusive", why)
             raise _Refused(reason)
+        if outcome == "inconclusive" and used_up:
+            outcome, reason = "budget_exhausted", f"{used_up} {reason}"
         self.accepted = outcome, reason, claim
         return "Accepted.", "Accepted."
 
@@ -607,7 +706,13 @@ def _unpacked(value: Any, kind: str) -> Any:
 _KINDS = {kind.model_fields["kind"].default: kind for kind in get_args(get_args(Change)[0])}
 
 
-def _as_proposal(tool: str, hypothesis_id: str, arguments: dict[str, Any]) -> dict[str, Any]:
+def _as_proposal(
+    tool: str,
+    hypothesis_id: str,
+    arguments: dict[str, Any],
+    earlier: Sequence[Change],
+    languages: Sequence[str],
+) -> dict[str, Any]:
     """The tools are flat, because small models fill in nested choices badly. The records are not."""
     if tool == "observe":
         expected = {
@@ -628,17 +733,35 @@ def _as_proposal(tool: str, hypothesis_id: str, arguments: dict[str, Any]) -> di
             raise ValueError(f"each change needs a kind: {', '.join(_KINDS)}")
         # Fields of other kinds are left empty or filled with guesses, so only this kind's count.
         fields = _KINDS[kind].model_fields
+        # Two things that can mean only one thing: an edit has no other name than that of its file,
+        # and in a project with one language, a package is for that.
+        if kind == "edit" and "path" not in change and "name" in change:
+            change = {**change, "path": change["name"]}
+        if "language" in fields and "language" not in change and len(languages) == 1:
+            change = {**change, "language": languages[0]}
         if missing := [name for name, about in fields.items() if about.is_required() and name not in change]:
             raise ValueError(f"a change of kind {kind} also needs: {', '.join(missing)}")
         changes.append({name: change[name] for name in fields if name in change})
     if not changes:
         raise ValueError("changes is empty: say what to change")
     error = arguments.get("expect_error", "") if arguments["expect"] == "different_failure" else ""
+    if earlier:
+        # A later version or value of the same thing replaces the earlier one. Edits build on each other.
+        named = {_what(change) for change in changes}
+        kept = [change.model_dump() for change in earlier]
+        changes = [
+            change for change in kept if change["kind"] == "edit" or _what(change) not in named
+        ] + changes
     return {
         "hypothesis_id": hypothesis_id,
+        "builds_on": arguments["builds_on"] if earlier else None,
         "action": {"kind": "intervene", "changes": changes},
         "expectation": {"kind": "target", "result": arguments["expect"], "error": error},
     }
+
+
+def _what(change: Mapping[str, Any]) -> tuple[Any, ...]:
+    return change["kind"], change.get("language"), change.get("name")
 
 
 def _text_of(repo: FrozenRepo, path: str) -> str:

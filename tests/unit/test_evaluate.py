@@ -106,7 +106,11 @@ def test_a_predicted_error_must_be_there() -> None:
     ("expectation", "exit_code", "output", "truncated", "outcome", "prediction"),
     [
         ({"contains": "yes"}, 0, "a yes b", False, "observed", "met"),
-        ({"contains": "yes"}, 1, "a yes b", False, "observed", "met"),
+        # An error can repeat the command, and with it the expected text.
+        ({"contains": "yes"}, 1, "a yes b", False, "insufficient_evidence", "undecided"),
+        ({"contains": "yes"}, 1, "no", False, "insufficient_evidence", "undecided"),
+        ({"lacks": "yes"}, 1, "no", False, "insufficient_evidence", "undecided"),
+        ({"contains": "yes", "exit_code": 1}, 1, "a yes b", False, "observed", "met"),
         ({"contains": "yes", "exit_code": 0}, 1, "a yes b", False, "observed", "contradicted"),
         ({"contains": "yes"}, 0, "no", False, "observed", "contradicted"),
         ({"contains": "yes"}, 0, "no", True, "insufficient_evidence", "undecided"),
@@ -155,6 +159,7 @@ def done(
 REMOVED = done(1, "target_passes", "met")
 AGAINST = done(2, "original_failure", "contradicted")
 LOOKED = done(3, "observed", "met", "observe")
+LOOKED_AGAINST = done(9, "observed", "contradicted", "observe")
 OTHER = done(4, "different_failure", "undecided")
 OTHER_AS_PREDICTED = done(5, "different_failure", "met", expected="different_failure")
 
@@ -164,11 +169,14 @@ OTHER_AS_PREDICTED = done(5, "different_failure", "met", expected="different_fai
     [
         ([], "proposed"),
         ([REMOVED], "intervention_validated"),
-        ([AGAINST], "refuted"),
+        ([AGAINST], "weakened"),
         ([LOOKED], "supported"),
         ([OTHER], "proposed"),
         ([OTHER_AS_PREDICTED], "supported"),
-        ([LOOKED, AGAINST, OTHER], "refuted"),
+        ([LOOKED, AGAINST, OTHER], "weakened"),
+        ([LOOKED_AGAINST], "weakened"),
+        ([LOOKED, LOOKED_AGAINST], "supported"),
+        ([REMOVED, LOOKED_AGAINST], "intervention_validated"),
         ([REMOVED, AGAINST, LOOKED], "intervention_validated"),
         *(([done(6, name, "undecided")], "proposed") for name in ("invalid", "timed_out", "not_applied")),
         # Even if a record were to claim it: these outcomes are never evidence.
@@ -184,6 +192,6 @@ def test_nothing_here_calls_a_repair_verified() -> None:
     everything = [REMOVED, AGAINST, LOOKED, OTHER, OTHER_AS_PREDICTED]
     for size in range(len(everything) + 1):
         for some in permutations(everything, size):
-            assert hypothesis_status(some)[0] != "repair_verified"
+            assert hypothesis_status(some)[0] not in ("repair_verified", "refuted")
     assert "Other changes might too" in hypothesis_status([REMOVED])[1]
     assert "exp2 came out against" in hypothesis_status([REMOVED, AGAINST])[1]

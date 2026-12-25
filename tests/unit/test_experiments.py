@@ -283,7 +283,7 @@ def test_duplicates_and_refused_experiments_never_run(store: EventStore) -> None
     assert results[1].duplicate_of == "exp1"
     found = read_investigation(store, "inv")
     assert [state.result for state in found.experiments] == results
-    assert [state.status for state in found.hypotheses] == ["refuted", "proposed"]
+    assert [state.status for state in found.hypotheses] == ["weakened", "proposed"]
     assert "policy_violation" in [event.type for event in store.events("inv")]
 
 

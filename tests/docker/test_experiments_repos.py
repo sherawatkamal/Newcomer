@@ -44,7 +44,7 @@ def test_two_explanations(folder: str, tmp_path: Path) -> None:
     found = case.finish()
     print(case.stdout)
     assert outcomes(found) == ["target_passes", "original_failure"]
-    assert statuses(found) == ["intervention_validated", "refuted"]
+    assert statuses(found) == ["intervention_validated", "weakened"]
     # Still a failure without a verified repair.
     assert case.code == 1
     assert "not a verified repair" in " ".join(case.stdout.split())

@@ -250,6 +250,8 @@ def _experiment(state: ExperimentState) -> str:
         what = f"look: {proposal.action.command}"
     else:
         what = "; ".join(describe_change(change) for change in proposal.action.changes)
+        if proposal.builds_on:
+            what = f"{proposal.builds_on} and more: {what}"
     if not result:
         return f"{what} => unfinished"
     return f"{what} => {result.outcome.replace('_', ' ')}, prediction {result.prediction}. {result.reason}"

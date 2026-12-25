@@ -17,8 +17,9 @@ HOW TO WORK
 3. Test them with test_change and observe. Say what you expect before you see the
    result. Calls that you make in the same reply run at the same time, so put
    independent experiments together.
-4. Read the results. If an experiment came out against a hypothesis, do not repeat
-   it: abandon the hypothesis, or suggest a better one, and test that.
+4. Read the results. If a prediction failed, do not repeat the experiment. Ask what
+   it speaks against: the cause itself, or only that change? Then test another change
+   for the same hypothesis, or abandon it and suggest a better one.
 5. When a change made the failure go away as you predicted, or nothing is left to
    try, call finish.
 
@@ -35,7 +36,8 @@ EXPERIMENTS
 - Tests, their settings and CI files are protected. An experiment that changes them
   is refused.
 - A different failure after a change is not success. It may mean that the first
-  problem is gone and another one appeared, so read the new error.
+  problem is gone and another one appeared, so read the new error. To keep the
+  changes of that experiment and add what is missing, give its id in builds_on.
 
 HOW TO FINISH
 Call finish with one of these conclusions:
@@ -44,7 +46,8 @@ Call finish with one of these conclusions:
   evidence, give the ids of the experiments that show it.
 - "no_diagnosis": your experiments support no explanation. This is an honest answer.
 - "blocked": the project needs something that is not available here, such as a
-  private key or an outside service.
+  private key or an outside service, and the output of the failing command names it.
+  Copy that name into unavailable, and cite the output.
 Results are decided by the program, not by you. A claim without an experiment
 behind it is not accepted.
 
@@ -165,8 +168,7 @@ EXPERIMENTS = [
                             "language": {"type": "string", "enum": ["python", "node"]},
                             "name": {
                                 "type": "string",
-                                "description": "package: its name. variable: the name of the "
-                                "environment variable",
+                                "description": "package: its name. variable: its name. Not for edit.",
                             },
                             "version": {
                                 "type": "string",
@@ -177,6 +179,11 @@ EXPERIMENTS = [
                         },
                         "required": ["kind"],
                     },
+                },
+                "builds_on": {
+                    "type": "string",
+                    "description": 'Optional. Id of an earlier experiment, such as "exp1": its changes are '
+                    "made first, then yours. Edits must fit the files as they are after it.",
                 },
                 "expect": {
                     "type": "string",
@@ -230,6 +237,10 @@ FINISH = [
                     "type": "array",
                     "items": _TEXT,
                     "description": 'Ids of experiments or outputs, such as "exp2".',
+                },
+                "unavailable": {
+                    "type": "string",
+                    "description": "Only with blocked: what is missing, exactly as the output names it.",
                 },
             },
             "required": ["conclusion", "hypothesis_id", "explanation", "evidence"],

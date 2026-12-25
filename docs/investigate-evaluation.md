@@ -49,5 +49,6 @@ Weaknesses that the six runs show:
 5. An observation that fails can count as "came out as predicted": in guest-list, `python -c` failed, but
    Python's error repeated the source line, which contained the expected text. No outcome depended on it.
 
-These are not fixed yet. A fix must be tested on projects other than these six, and a rerun of
-these six is no longer an independent evaluation.
+These were fixed after this evaluation, in a commit of its own, and tried on three new practice
+projects. The results above stay as they are. Any later run on these six is a regression check, not
+an independent evaluation.

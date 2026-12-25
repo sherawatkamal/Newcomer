@@ -230,8 +230,11 @@ class Conclusion(Record):
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,40}$")]
 Text = Annotated[str, Field(min_length=1, max_length=2000)]
 
-HypothesisStatus = Literal["proposed", "supported", "refuted", "intervention_validated", "repair_verified"]
-"""See the table in the plan. Only the verifier (verify.py) may give repair_verified."""
+HypothesisStatus = Literal[
+    "proposed", "supported", "weakened", "refuted", "intervention_validated", "repair_verified"
+]
+"""See the table in the plan. Only the verifier (verify.py) may give repair_verified. Nothing gives
+refuted any more: it is here for older investigations."""
 
 
 class Hypothesis(Record):
@@ -344,6 +347,8 @@ class Proposal(Record):
     hypothesis_id: Identifier
     action: Annotated[Observe | Intervene, Field(discriminator="kind")]
     expectation: Expectation
+    builds_on: Identifier | None = None
+    """The experiment whose changes were taken over. They are all in `action`, so nothing is hidden."""
 
     @model_validator(mode="after")
     def _expectation_fits(self) -> "Proposal":
@@ -366,6 +371,8 @@ class ExperimentPlan(Record):
         for proposal in self.experiments:
             if proposal.hypothesis_id not in ids:
                 raise ValueError(f"there is no hypothesis {proposal.hypothesis_id}")
+            if proposal.builds_on:
+                raise ValueError("builds_on is not for files: write down all changes")
         return self
 
 
@@ -469,6 +476,8 @@ class DiagnosisClaim(Record):
     explanation: Text
     evidence: tuple[str, ...] = ()
     """Ids of experiments and saved outputs."""
+    unavailable: str = ""
+    """With blocked: what is missing, as the output names it."""
 
 
 DiagnosisOutcome = Literal[

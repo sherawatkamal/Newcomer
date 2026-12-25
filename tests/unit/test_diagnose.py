@@ -70,6 +70,8 @@ class TableLaboratory(Laboratory):
     table: Outcomes
     ran: list[str]
     wait: float = 0
+    last_edit: Outcomes = {}  # noqa: RUF012
+    """The same, by the last of several edits."""
 
     async def _perform(self, attempt: _Attempt) -> ExperimentResult:
         name, proposal = attempt.experiment.id, attempt.experiment.proposal
@@ -81,7 +83,10 @@ class TableLaboratory(Laboratory):
             key, role = action.command, "observation"
         else:
             key, role = next(c.new for c in action.changes if isinstance(c, Edit)), "target"
-        code, output = self.table.get(key, (1, FAILURE))
+            last = [c.new for c in action.changes if isinstance(c, Edit)][-1]
+            if last in self.last_edit:
+                key = last
+        code, output = {**self.table, **self.last_edit}.get(key, (1, FAILURE))
         self.recorder.store.save_output(self.recorder.id, f"{name}-{role}", output)
         execution = Execution(
             id=f"{name}-{role}", role=role, command=key, exit_code=code, timed_out=False,
@@ -127,8 +132,10 @@ def investigate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Inv
     def run(
         *replies: Reply,
         table: Outcomes | None = None,
+        last_edit: Outcomes | None = None,
         rounds: int = 6,
         turns: int = 30,
+        failure: str = FAILURE,
         experiments: int = 12,
         seconds: float = 60,
         wait: float = 0,
@@ -150,7 +157,7 @@ def investigate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Inv
                 Policy(CONTRACT, [file.path for file in repo.files], repo.read),
                 baseline.original, frozenset(), Environment(base_image_id="base"), log,
             )  # fmt: skip
-            made.table, made.ran, made.wait = table or {}, ran, wait
+            made.table, made.ran, made.wait, made.last_edit = table or {}, ran, wait, last_edit or {}
             yield made
 
         async def open_slots(limits: SandboxLimits, wanted: int) -> SandboxSlots:
@@ -164,7 +171,7 @@ def investigate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Inv
                 recorder = Recorder(store, "inv")
                 recorder.record("investigation_started", repo="repo", snapshot_sha256=repo.sha256, notes=[])
                 recorder.record("contract_frozen", contract=CONTRACT, sha256=CONTRACT.sha256, given=[])
-                output = store.save_output("inv", "run1-target", FAILURE)
+                output = store.save_output("inv", "run1-target", failure)
                 original = fingerprint("run1-target", output, 1, truncated=False)
                 task = asyncio.ensure_future(
                     diagnose(
@@ -225,13 +232,14 @@ def together(*calls: ToolCall) -> Turn:
     return Turn("", list(calls), input_tokens=100, output_tokens=10)
 
 
-def claim(name: str | None, *evidence: str, conclusion: str = "diagnosis") -> Turn:
+def claim(name: str | None, *evidence: str, conclusion: str = "diagnosis", unavailable: str = "") -> Turn:
     return call(
         "finish",
         conclusion=conclusion,
         hypothesis_id=name or "",
         explanation="Because.",
         evidence=list(evidence),
+        unavailable=unavailable,
     )
 
 
@@ -251,7 +259,7 @@ def test_it_reads_suspects_tests_and_finishes(investigate: Investigate) -> None:
     )
     assert done.diagnosis and done.diagnosis.outcome == "intervention_validated"
     assert "not a verified repair" in done.diagnosis.reason
-    assert [state.status for state in done.found.hypotheses] == ["intervention_validated", "refuted"]
+    assert [state.status for state in done.found.hypotheses] == ["intervention_validated", "weakened"]
     usage = done.found.agent
     assert usage and (usage.turns, usage.rounds, usage.files_read, usage.refused_calls) == (4, 1, 1, 0)
     assert (usage.input_tokens, usage.output_tokens) == (400, 40)
@@ -281,7 +289,7 @@ def test_a_failed_experiment_leads_to_another_hypothesis(investigate: Investigat
     )
     assert done.diagnosis and done.diagnosis.outcome == "intervention_validated"
     states = {state.hypothesis.id: state for state in done.found.hypotheses}
-    assert (states["H1"].status, states["H1"].abandoned) == ("refuted", "it still fails")
+    assert (states["H1"].status, states["H1"].abandoned) == ("weakened", "it still fails")
     assert "still fails" in done.screen
     assert "You abandoned H1" in done.refusals()[0]
     assert "round 2, after exp1: original_failure, prediction contradicted. Then" in done.trace
@@ -296,7 +304,7 @@ def test_the_same_experiment_for_two_hypotheses_runs_once(investigate: Investiga
         table=FIXED,
     )
     assert done.ran == ["exp1"]
-    assert [state.status for state in done.found.hypotheses] == ["intervention_validated", "refuted"]
+    assert [state.status for state in done.found.hypotheses] == ["intervention_validated", "weakened"]
     second = done.found.experiments[1].result
     assert second and (second.duplicate_of, second.prediction) == ("exp1", "contradicted")
 
@@ -319,13 +327,144 @@ def test_an_observation_alone_is_not_a_validation(investigate: Investigate) -> N
         claim("H1", "exp1"),
         together(change("H1", edit("SIZE = -1"), expect="different_failure")),
         claim("H1", "exp1"),
-        claim(None, "exp1", conclusion="blocked"),
+        claim(None, "exp1", conclusion="no_diagnosis"),
         table={"cat settings.py": (0, "SIZE = 0\n")},
     )
     assert "Test a cause with test_change first" in done.refusals()[0]
-    assert done.diagnosis and done.diagnosis.outcome == "blocked"
-    assert exit_code(done.found) == 4
+    assert done.diagnosis and done.diagnosis.outcome == "inconclusive"
     assert "intervention_validated" not in [state.status for state in done.found.hypotheses]
+
+
+# --- Corrections after the first evaluation ---
+
+
+def test_a_change_can_build_on_an_earlier_one(investigate: Investigate) -> None:
+    further = ToolCall("b", "test_change", {
+        "hypothesis_id": "H1", "builds_on": "exp1", "expect": "passes",
+        "changes": [edit("SIZE = 1", old="SIZE = None")],
+    })  # fmt: skip
+    done = investigate(
+        suspect("H1", "H2"),
+        together(change("H1", edit("SIZE = None"))),
+        together(change("H1", edit("SIZE = 1", old="SIZE = None"))),
+        together(further),
+        claim("H1", "exp2"),
+        table={"SIZE = None": (1, FAILURE.replace("ValueError: size is too small", "TypeError: no size"))},
+        last_edit={"SIZE = 1": (0, "ok\n")},
+    )
+    first, second = (state for state in done.found.experiments)
+    assert first.result and (first.result.outcome, first.result.prediction) == (
+        "different_failure",
+        "undecided",
+    )
+    told = done.model.received[2]
+    assert "TypeError: no size" in told and "builds_on exp1" in told
+    assert "use builds_on" in done.refusals()[0], "nothing carries over by itself"
+    assert isinstance(second.experiment.proposal.action, Intervene)
+    news = [c.new for c in second.experiment.proposal.action.changes if isinstance(c, Edit)]
+    assert news == ["SIZE = None", "SIZE = 1"], "the record holds every change"
+    assert second.experiment.proposal.builds_on == "exp1"
+    assert done.diagnosis and done.diagnosis.outcome == "intervention_validated"
+
+
+def test_builds_on_must_name_a_change(investigate: Investigate) -> None:
+    look = ToolCall("o", "observe", {"hypothesis_id": "H1", "command": "ls", "expect_exit_code": 1})
+    wrong = [
+        ToolCall("b", "test_change", {
+            "hypothesis_id": "H1", "builds_on": name, "changes": [edit("SIZE = 1")], "expect": "passes",
+        }) for name in ("exp1", "exp7")
+    ]  # fmt: skip
+    done = investigate(suspect("H1", "H2"), together(look), together(*wrong), turns=3)
+    assert ["must name an earlier experiment" in text for text in done.refusals()] == [True, True]
+
+
+def test_what_ran_before_costs_no_round(investigate: Investigate) -> None:
+    wrong = change("H1", edit("SIZE = -1"))
+    done = investigate(
+        suspect("H1", "H2"),
+        together(wrong),
+        together(wrong),
+        together(change("H2", edit("SIZE = -1"))),
+        together(change("H2", edit("SIZE = 1"))),
+        together(change("H1", edit("SIZE = 1"))),
+        claim("H2", "exp4"),
+        table=FIXED,
+        rounds=2,
+    )
+    assert done.ran == ["exp1", "exp4"]
+    assert done.found.agent and done.found.agent.rounds == 2
+    results = [state.result for state in done.found.experiments if state.result]
+    assert [result.outcome for result in results][1:3] == ["duplicate", "original_failure"]
+    assert results[2].prediction == results[4].prediction == "undecided", "written when it was known"
+    assert done.diagnosis and done.diagnosis.outcome == "intervention_validated"
+
+
+def _lost(message: object) -> Turn:
+    raise ModelError("the server is gone")
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        [Turn("Hm.")] * MAX_BAD_TURNS,
+        [claim("H1", "exp1")] * 2 + [claim("H2", "exp1")],
+        [_lost],
+        [claim(None, conclusion="no_diagnosis")],
+    ],
+)
+def test_after_the_last_round_it_was_the_budget(investigate: Investigate, ending: list[Reply]) -> None:
+    done = investigate(suspect("H1", "H2"), together(change("H1", edit("SIZE = -1"))), *ending, rounds=1)
+    assert done.diagnosis and done.diagnosis.outcome == "budget_exhausted"
+    assert "All 1 rounds" in done.diagnosis.reason
+    assert exit_code(done.found) == 5
+
+
+def test_a_missing_hypothesis_is_taken_only_from_what_the_call_says(investigate: Investigate) -> None:
+    def without(description: str, new: str) -> ToolCall:
+        named = {"kind": "edit", "name": "settings.py", "old": "SIZE = 0", "new": new}
+        arguments = {"changes": [named], "expect": "passes", "description": description}
+        return ToolCall("w", "test_change", arguments)
+
+    done = investigate(
+        suspect("H1", "H2"),
+        together(without("Try it", "SIZE = 1"), without("H1, or maybe H2", "SIZE = 1")),
+        together(without("Test H2: another size", "SIZE = 1")),
+        call("finish", conclusion="diagnosis", explanation="Because.", evidence=["exp1"]),
+        table=FIXED,
+    )
+    assert ["needs hypothesis_id. Your hypotheses: H1, H2" in text for text in done.refusals()] == [True] * 2
+    assert "refers only to H2" in done.model.received[3]
+    assert [state.status for state in done.found.hypotheses] == ["proposed", "intervention_validated"]
+    assert done.diagnosis and done.diagnosis.claim and done.diagnosis.claim.hypothesis_id == "H2"
+
+
+REFUSED_LOGIN = FAILURE.replace("ValueError: size is too small", "KeyError: 'HARBOR_API_KEY'")
+
+
+def test_blocked_needs_the_failing_command_to_say_so(investigate: Investigate) -> None:
+    done = investigate(
+        claim(None, "run1-target", conclusion="blocked"),
+        claim(None, "run1-target", conclusion="blocked", unavailable="HARBOR_API_KEY"),
+        failure=REFUSED_LOGIN,
+    )
+    assert "Name what is not available" in done.refusals()[0]
+    assert done.diagnosis and done.diagnosis.outcome == "blocked"
+    assert "HARBOR_API_KEY" in done.diagnosis.reason
+    assert exit_code(done.found) == 4
+
+
+def test_blocked_without_proof_is_uncertain(investigate: Investigate) -> None:
+    look = call("observe", hypothesis_id="H1", command="echo no API_KEY", expect_contains="API_KEY")
+    done = investigate(
+        suspect("H1", "H2"),
+        look,
+        claim(None, "exp1", conclusion="blocked", unavailable="API_KEY"),
+        claim(None, "run1-target", conclusion="blocked", unavailable="size is"),
+        claim(None, "run1-target", conclusion="blocked", unavailable="a database"),
+        table={"echo no API_KEY": (0, "no API_KEY\n")},
+    )
+    assert len(done.refusals()) == 2
+    assert done.diagnosis and done.diagnosis.outcome == "inconclusive"
 
 
 # --- Claims, invalid calls and what isn't allowed ---
@@ -343,7 +482,7 @@ def test_claims_without_evidence_are_not_accepted(investigate: Investigate) -> N
     unproven, unknown = done.refusals()
     assert done.diagnosis
     unrelated = done.diagnosis.reason  # the third ends it
-    assert "H1 is only refuted" in unproven
+    assert "H1 is only weakened" in unproven
     assert "no experiment or output called exp9" in unknown
     assert "must include one of these experiments: exp2" in unrelated
     assert MAX_REJECTED_CLAIMS == 3
@@ -430,7 +569,7 @@ def test_budgets_end_it(investigate: Investigate) -> None:
         claim(None, "exp1", conclusion="no_diagnosis"),
         rounds=1,
     )
-    assert "All 1 rounds of experiments are used" in done.refusals()[0]
+    assert "All 1 rounds of experiments were used" in done.refusals()[0]
     assert done.ran == ["exp1"]
 
 
@@ -441,7 +580,7 @@ def test_the_number_of_experiments_counts_within_a_round(investigate: Investigat
         claim(None, "exp1", conclusion="no_diagnosis"),
         experiments=1,
     )
-    assert "All experiments of the budget are used" in done.refusals()[0]
+    assert "All experiments of the budget were used" in done.refusals()[0]
     assert done.ran == ["exp1"]
 
 
@@ -490,7 +629,7 @@ def test_a_broken_laboratory_is_not_an_answer(investigate: Investigate) -> None:
 
 
 def test_the_first_message_is_enough_to_begin_and_no_more(investigate: Investigate) -> None:
-    done = investigate(claim(None, conclusion="blocked"), *[claim(None, "run1-target", conclusion="blocked")])
+    done = investigate(call("search_files", text="NAME"), turns=1)
     first = done.model.received[0]
     for text in ("python app.py", "ValueError: size is too small", "rich==14.0.0", "settings.py", "6 rounds"):
         assert text in first
