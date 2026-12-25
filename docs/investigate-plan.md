@@ -266,6 +266,34 @@ The outcomes without a verified repair:
 Every report lists its limits: what was not compared, which tests already failed,
 and that a person should read the patch.
 
+## The Repairer
+
+`--fix` runs the Diagnostic Agent, and then `repair.py`:
+
+1. **Hand-over.** The hypothesis whose claim was accepted. If the agent never got to claim one, a
+   hypothesis that an experiment validated. Without either, no repair is tried.
+2. **Reuse.** If the validated change is only edits of tracked files, exactly those edits are the first
+   candidate. No model is called.
+3. **Model.** Otherwise, or if that candidate was not accepted, the Repairer gets the failure, the
+   cause, the change that worked, what it changed in the installed versions, what didn't work, and the
+   files concerned. Its tools are `read_file`, `search_files`, `read_output`, `propose_repair` (exact
+   edits) and `give_up`. It has no tool to run anything, and no field for a verdict.
+4. **Verification** of every candidate as described above: policy, patch, baseline, clean run.
+5. **Retry.** After a rejection, the model gets the failed checks, the broken tests and the output. At
+   most 3 candidates, 20 replies and 30 minutes. The same edits are not verified twice.
+
+| Outcome | Exit code | Meaning |
+|---|---|---|
+| `verified` | 0 | Accepted, with regression evidence |
+| `target_resolved` | 3 | The failure is gone, but nothing that passed before could be compared |
+| `not_repaired`, `budget_exhausted` | 1 | No candidate was accepted. The diagnosis stays as it is. |
+| `not_started` | as the diagnosis | There was no supported diagnosis |
+| `error` | 2 | The model or the verification broke |
+| `cancelled` | 130 | Stopped |
+
+**Not possible yet:** new files, lockfiles that need new hashes, and repairs that declare another
+runtime version, because the setup of the contract is frozen with the old one.
+
 ## Stages
 
 One at a time. Each ends with tests, real output and approval.

@@ -21,6 +21,7 @@ from newcomer.investigate.experiments import Baseline, NotAppliedError, make_edi
 from newcomer.investigate.fingerprint import compare, fingerprint
 from newcomer.investigate.policy import Policy
 from newcomer.investigate.schemas import (
+    CandidateSource,
     Check,
     Environment,
     Execution,
@@ -28,6 +29,7 @@ from newcomer.investigate.schemas import (
     RegressionBaseline,
     RepairCandidate,
     RepairPlan,
+    RepairProposal,
     SuiteComparison,
     SuiteRun,
     Verdict,
@@ -112,25 +114,21 @@ async def verify_repairs(
     log: Callable[[str], None],
 ) -> list[VerificationResult]:
     """One after the other. The baseline is made once, and only if a candidate gets that far."""
-    contract = baseline.contract
-    commands = len(contract.setup) + 1 + len(contract.regression)
-    limits = replace(limits, lifetime_seconds=int(contract.timeout_seconds * commands) + 900)
-    verifier = _Verifier(baseline, recorder, await open_slots(limits, 1), log)
-    candidates = [
-        RepairCandidate(
-            id=f"fix{number}",
-            proposal=proposal,
-            snapshot_sha256=baseline.repo.sha256,
-            contract_sha256=contract.sha256,
-        )
-        for number, proposal in enumerate(plan.repairs, 1)
-    ]
-    for candidate in candidates:
-        recorder.record("repair_received", candidate=candidate)
+    verifier = await open_verifier(baseline, recorder, limits=limits, log=log)
+    candidates = [verifier.receive(proposal) for proposal in plan.repairs]
     return [await verifier.verify(candidate) for candidate in candidates]
 
 
-class _Verifier:
+async def open_verifier(
+    baseline: Baseline, recorder: Recorder, *, limits: SandboxLimits, log: Callable[[str], None]
+) -> "Verifier":
+    contract = baseline.contract
+    commands = len(contract.setup) + 1 + len(contract.regression)
+    limits = replace(limits, lifetime_seconds=int(contract.timeout_seconds * commands) + 900)
+    return Verifier(baseline, recorder, await open_slots(limits, 1), log)
+
+
+class Verifier:
     def __init__(
         self, baseline: Baseline, recorder: Recorder, slots: SandboxSlots, log: Callable[[str], None]
     ) -> None:
@@ -138,7 +136,30 @@ class _Verifier:
         repo = baseline.repo
         self.policy = Policy(baseline.contract, [file.path for file in repo.files], repo.read)
         self._regression: _Measured | None = None
-        self._unusable = ""
+        self.unusable = ""
+        """Why nothing can be compared here, whatever the patch."""
+        self._received = 0
+
+    def receive(
+        self, proposal: RepairProposal, source: CandidateSource = "given", *, based_on: str = ""
+    ) -> RepairCandidate:
+        """Saved before anything of it runs."""
+        self._received += 1
+        candidate = RepairCandidate(
+            id=f"fix{self._received}",
+            proposal=proposal,
+            snapshot_sha256=self.baseline.repo.sha256,
+            contract_sha256=self.baseline.contract.sha256,
+            source=source,
+            based_on=based_on,
+        )
+        self.recorder.record("repair_received", candidate=candidate)
+        return candidate
+
+    async def check(
+        self, proposal: RepairProposal, source: CandidateSource, *, based_on: str
+    ) -> VerificationResult:
+        return await self.verify(self.receive(proposal, source, based_on=based_on))
 
     async def verify(self, candidate: RepairCandidate) -> VerificationResult:
         work = _Verification(candidate, self.baseline.base_image_id)
@@ -282,8 +303,8 @@ class _Verifier:
 
     async def _baseline(self) -> "_Measured":
         """The same commands without a patch, also from the base image. Made only once."""
-        if self._unusable:
-            raise _Unusable(self._unusable)
+        if self.unusable:
+            raise _Unusable(self.unusable)
         if self._regression:
             return self._regression
         contract = self.baseline.contract
@@ -327,9 +348,9 @@ class _Verifier:
         return measured
 
     def _cannot_compare(self, why: str) -> _Unusable:
-        self._unusable = f"Without any patch, {why}, so there is nothing to compare with."
-        self.recorder.record("baseline_failed", reason=self._unusable)
-        return _Unusable(self._unusable)
+        self.unusable = f"Without any patch, {why}, so there is nothing to compare with."
+        self.recorder.record("baseline_failed", reason=self.unusable)
+        return _Unusable(self.unusable)
 
     async def _measure(self, commands: ContainerCommands, work: "_Verification | None" = None) -> "_Measured":
         """Setup, failing command, regression commands. Exactly the same with and without a patch."""

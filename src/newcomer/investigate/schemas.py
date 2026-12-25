@@ -533,6 +533,10 @@ class RepairPlan(Record):
     repairs: tuple[RepairProposal, ...] = Field(min_length=1, max_length=10)
 
 
+CandidateSource = Literal["given", "experiment", "model"]
+"""given: written by hand. experiment: the edits of an experiment, unchanged."""
+
+
 class RepairCandidate(Record):
     """A proposal, tied to the files and the contract it is for. Saved before anything of it runs."""
 
@@ -540,6 +544,34 @@ class RepairCandidate(Record):
     proposal: RepairProposal
     snapshot_sha256: str
     contract_sha256: str
+    source: CandidateSource = "given"
+    based_on: str = ""
+    """The experiment behind it."""
+
+
+class RepairBudget(Record):
+    max_attempts: int = Field(default=3, gt=0)
+    """Patches that are verified, whoever wrote them."""
+    max_turns: int = Field(default=20, gt=0)
+    """Replies of the model."""
+    total_seconds: float = Field(default=1800, gt=0)
+    """For the model and all verifications."""
+
+
+RepairEnd = Literal[
+    "verified", "target_resolved", "not_repaired", "not_started", "budget_exhausted", "cancelled", "error",
+]  # fmt: skip
+
+
+class RepairOutcome(Record):
+    """How the autonomous repair ended. Ours, from the verdicts."""
+
+    outcome: RepairEnd
+    """target_resolved: the failure is gone, but nothing could show whether something else broke."""
+    reason: str
+    candidate_id: str = ""
+    """The accepted candidate."""
+    attempts: int = 0
 
 
 class Patch(Record):
@@ -685,6 +717,9 @@ class Investigation(Record):
     """Both only if a model investigated."""
     baseline: RegressionBaseline | None = None
     repairs: tuple[RepairState, ...] = ()
+    repair_outcome: RepairOutcome | None = None
+    repairer: AgentUsage | None = None
+    """Both only if a repair was looked for autonomously. No tokens: no model was needed."""
     repairs_note: str = ""
     """Why no repair was verified, if there were some."""
     conclusion: Conclusion | None = None

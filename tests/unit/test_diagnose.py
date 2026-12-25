@@ -14,7 +14,7 @@ from typing import Any, Literal
 import pytest
 
 from newcomer.investigate import agent as agent_module
-from newcomer.investigate.agent import MAX_BAD_TURNS, MAX_REJECTED_CLAIMS, diagnose
+from newcomer.investigate.agent import MAX_REJECTED_CLAIMS, diagnose
 from newcomer.investigate.agent_prompts import DIAGNOSTIC_AGENT, TOOLS
 from newcomer.investigate.commands import Recorder
 from newcomer.investigate.evaluate import check_prediction, judge_output, judge_target
@@ -41,6 +41,7 @@ from newcomer.investigate.schemas import (
     TargetExpectation,
 )
 from newcomer.investigate.store import EventStore, read_investigation
+from newcomer.investigate.tool_loop import MAX_BAD_TURNS
 from newcomer.models.types import ModelError, ToolCall, Turn
 from newcomer.repo.frozen import freeze_repo
 from newcomer.sandbox.prepared import PreparedImage

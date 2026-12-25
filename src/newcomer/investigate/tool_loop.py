@@ -1,0 +1,381 @@
+"""What the agents of an investigation share: the conversation, and tools that only look.
+
+Whatever a model asks for is checked here before anything happens. A refused call says why.
+"""
+
+import contextlib
+import inspect
+import json
+import time
+from collections import Counter
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Any, ClassVar, Literal
+
+from newcomer.investigate.commands import Recorder
+from newcomer.investigate.experiments import MANIFESTS, Baseline
+from newcomer.investigate.schemas import AgentUsage, Edit, Environment, Run
+from newcomer.models.types import Provider, ToolCall, ToolReply, ToolSpec
+from newcomer.repo.frozen import FrozenRepo
+
+MAX_FILE_BYTES = 1_000_000
+MAX_SHOWN = 6000
+"""Characters of a file or an output in one reply."""
+MAX_SHOWN_AT_START = 3000
+MAX_MATCHES = 30
+MAX_LISTED = 120
+MAX_BAD_TURNS = 4
+MAX_SAME_CALL = 2
+
+
+COUNTED = (
+    "turns", "rounds", "files_read", "refused_calls", "input_tokens", "output_tokens", "shortened",
+)  # fmt: skip
+
+
+@dataclass
+class Usage:
+    turns: int = 0
+    rounds: int = 0
+    files_read: int = 0
+    refused_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    shortened: int = 0
+    model_seconds: float = 0
+    started: float = field(default_factory=time.monotonic)
+
+    def record(self, provider: Provider) -> AgentUsage:
+        return AgentUsage(
+            model=provider.settings,
+            seconds=round(time.monotonic() - self.started, 1),
+            model_seconds=round(self.model_seconds, 1),
+            **{name: getattr(self, name) for name in COUNTED},
+        )
+
+
+class Stopped(Exception):
+    def __init__(self, outcome: Literal["budget_exhausted", "inconclusive", "error"], reason: str) -> None:
+        super().__init__(reason)
+        self.outcome = outcome
+
+
+class Refused(Exception):
+    """The call was not carried out. The text tells the model why, and what to do instead."""
+
+
+@dataclass(kw_only=True)
+class ToolLoop:
+    """One conversation with a model that works with tools. Each tool is a method: _read_file, ..."""
+
+    who: ClassVar[str]
+    system: ClassVar[str]
+    tools: ClassVar[Sequence[ToolSpec]]
+    last_tool: ClassVar[str]
+
+    provider: Provider
+    baseline: Baseline
+    run: Run
+    recorder: Recorder
+    max_turns: int
+    usage: Usage
+    log: Callable[[str], None]
+    calls: Counter[str] = field(default_factory=Counter)
+    ended: bool = False
+
+    def _first_message(self) -> str:
+        raise NotImplementedError
+
+    async def converse(self) -> None:
+        """Until a tool sets `ended`, or a limit stops it."""
+        conversation = self.provider.start(self.system, self.tools)
+        message: str | list[ToolReply] = self._first_message()
+        bad_turns = 0
+        while not self.ended:
+            if self.usage.turns >= self.max_turns:
+                raise Stopped("budget_exhausted", f"The {self.max_turns} replies of the model were used.")
+            self.usage.turns += 1
+            turn_number = self.usage.turns
+            sent = message if isinstance(message, str) else [reply.content for reply in message]
+            self.recorder.record("model_requested", agent=self.who, turn=turn_number, message=sent)
+            started = time.monotonic()
+            try:
+                turn = await conversation.send(message)
+            finally:
+                seconds = time.monotonic() - started
+                self.usage.model_seconds += seconds
+            self.usage.input_tokens += turn.input_tokens
+            self.usage.output_tokens += turn.output_tokens
+            self.usage.shortened += turn.shortened
+            self.recorder.record(
+                "model_replied",
+                agent=self.who,
+                turn=turn_number,
+                text=turn.text,
+                calls=[{"name": call.name, "arguments": call.arguments} for call in turn.tool_calls],
+                stop=turn.stop,
+                input_tokens=turn.input_tokens,
+                output_tokens=turn.output_tokens,
+                shortened=turn.shortened,
+                seconds=round(seconds, 1),
+            )
+            if turn.stop == "refusal":
+                raise Stopped("error", "The model refused to continue.")
+            if not turn.tool_calls:
+                cut = "Your reply was cut off because it was too long. " if turn.stop == "length" else ""
+                message = f"{cut}Continue with a tool call. If you are done, call {self.last_tool}."
+                bad_turns += 1
+            else:
+                refused = self.usage.refused_calls
+                message = await self._answer_all(turn.tool_calls)
+                all_refused = self.usage.refused_calls - refused == len(turn.tool_calls)
+                bad_turns = bad_turns + 1 if all_refused else 0
+            if not self.ended and bad_turns >= MAX_BAD_TURNS:
+                raise Stopped("error", f"The model made no usable tool call in {bad_turns} replies in a row.")
+
+    # --- Tool calls ---
+
+    async def _answer_all(self, calls: Sequence[ToolCall]) -> list[ToolReply]:
+        """One after the other."""
+        replies = []
+        for call in calls:
+            note = ""
+            try:
+                arguments, note = self._check_call(call)
+                answer = getattr(self, f"_{call.name}")(arguments)
+                content, summary = await answer if inspect.isawaitable(answer) else answer
+            except Refused as refusal:
+                content, summary = self._refuse(call, refusal)
+            replies.append(ToolReply(call.id, content + note, summary))
+        return replies
+
+    def _refuse(self, call: ToolCall, refusal: Refused) -> tuple[str, str]:
+        self.usage.refused_calls += 1
+        self.recorder.record(
+            "tool_call_refused", tool=call.name, arguments=call.arguments, reason=str(refusal)
+        )
+        self.log(f"{self.who}: {call.name} refused. {refusal}")
+        return f"Not done. {refusal}", f"{call.name} was refused."
+
+    def _fill_in(self, call: ToolCall, arguments: dict[str, Any], note: str) -> str:
+        """May add what is missing if the call leaves no doubt. Returns what to tell the model."""
+        return ""
+
+    def _check_call(self, call: ToolCall) -> tuple[dict[str, Any], str]:
+        """The arguments, and a note for the model about those that were ignored."""
+        tool = next((tool for tool in self.tools if tool.name == call.name), None)
+        if tool is None:
+            raise Refused(
+                f"There is no tool {call.name!r}. The tools are: {', '.join(t.name for t in self.tools)}."
+            )
+        if self.ended:
+            raise Refused("This has already ended.")
+        if call.arguments is None:
+            raise Refused("The arguments are not valid JSON.")
+        known = tool.parameters["properties"]
+        arguments = {
+            name: unpacked(value, known[name]["type"])
+            for name, value in call.arguments.items()
+            if name in known
+        }
+        note = ""
+        if ignored := [name for name in call.arguments if name not in known]:
+            note = f"\nIgnored: {', '.join(ignored)}. {call.name} only has: {', '.join(known)}."
+        note += self._fill_in(call, arguments, note)
+        if missing := [name for name in tool.parameters["required"] if name not in arguments]:
+            raise Refused(f"{call.name} also needs: {', '.join(missing)}.{note}")
+        # Looking again is fine once, because old replies are shortened when the context fills up.
+        key = json.dumps([call.name, arguments], sort_keys=True)
+        self.calls[key] += 1
+        if self.calls[key] > MAX_SAME_CALL:
+            raise Refused(
+                "You made exactly this call before, and its result won't change. Try something else."
+            )
+        return arguments, note
+
+    # --- Looking ---
+
+    def _read_file(self, arguments: dict[str, Any]) -> tuple[str, str]:
+        path = str(arguments["path"]).removeprefix("./")
+        if {"node_modules", "site-packages"} & set(path.split("/")):
+            raise Refused("Installed packages aren't files of the project. Look at them with observe.")
+        text = text_of(self.baseline.repo, path)
+        shown, first, last, total = part(text, arguments.get("first_line", 1), MAX_SHOWN)
+        self.usage.files_read += 1
+        self.recorder.record("file_inspected", path=path, first_line=first, last_line=last, lines=total)
+        self.log(f"{self.who}: read {path}, lines {first} to {last} of {total}")
+        heading = f"{path}, lines {first} to {last} of {total}:"
+        return f"{heading}\n{shown}", f"You read {path}, lines {first} to {last}. Read it again if needed."
+
+    def _search_files(self, arguments: dict[str, Any]) -> tuple[str, str]:
+        text = str(arguments["text"])
+        if len(text) < 2:
+            raise Refused("Search for at least two characters.")
+        found = []
+        for file in self.baseline.repo.files:
+            try:
+                lines = text_of(self.baseline.repo, file.path).split("\n")
+            except Refused:
+                continue
+            found += [
+                f"{file.path}:{n}: {line.strip()[:200]}" for n, line in enumerate(lines, 1) if text in line
+            ]
+        self.recorder.record("files_searched", text=text, matches=len(found))
+        self.log(f"{self.who}: searched for {text!r}, {len(found)} matches")
+        more = f"\n({len(found) - MAX_MATCHES} more)" if len(found) > MAX_MATCHES else ""
+        if more:
+            self.usage.shortened += 1
+        content = (
+            "\n".join(found[:MAX_MATCHES]) + more if found else f"No file of the project contains {text!r}."
+        )
+        return content, f"You searched for {text!r}: {len(found)} matches."
+
+    def _read_output(self, arguments: dict[str, Any]) -> tuple[str, str]:
+        name = str(arguments["output_id"])
+        text = self.recorder.store.output(self.recorder.id, name)
+        if text is None:
+            raise Refused(f"There is no output {name!r}. Use an id that you saw, such as run1-target.")
+        shown, first, last, total = part(text, arguments.get("first_line", 1), MAX_SHOWN)
+        self.recorder.record("output_inspected", output=name, first_line=first, last_line=last, lines=total)
+        self.log(f"{self.who}: read output {name}, lines {first} to {last} of {total}")
+        heading = f"{name}, lines {first} to {last} of {total}:"
+        return f"{heading}\n{shown}", f"You read {name}, lines {first} to {last}."
+
+    def _check_edits(self, edits: Sequence[Edit]) -> None:
+        contents: dict[str, bytes] = {}
+        for edit in edits:
+            content = contents.get(edit.path, self.baseline.repo.read(edit.path))
+            count = content.count(edit.old.encode())
+            if count != 1:
+                raise Refused(
+                    f"The text in old occurs {count} times in {edit.path}, and must occur exactly once. "
+                    + (
+                        "Copy it exactly from read_file, or use builds_on if an experiment put it there."
+                        if not count
+                        else "Include more of the text around it."
+                    )
+                )
+            contents[edit.path] = content.replace(edit.old.encode(), edit.new.encode())
+
+    def _shorten(self, text: str, name: str, limit: int = MAX_SHOWN_AT_START) -> str:
+        """Keeps the start and more of the end, where errors usually are, and says what is missing."""
+        text = text.strip("\n")
+        if len(text) <= limit:
+            return text or "(nothing)"
+        self.usage.shortened += 1
+        head, tail = text[: limit // 3], text[-(limit - limit // 3) :]
+        head, tail = head.rpartition("\n")[0] or head, tail.partition("\n")[2] or tail
+        missing = text.count("\n") + 1 - head.count("\n") - tail.count("\n") - 2
+        first = head.count("\n") + 2
+        return f"{head}\n[... {missing} lines left out. See read_output {name} from line {first} ...]\n{tail}"
+
+    # --- What it knows at the start ---
+
+    def _about_the_failure(self) -> list[str]:
+        contract = self.baseline.contract
+        parts = [
+            "THE FAILURE",
+            f"Failing command: {contract.command}",
+            f"Folder: {contract.folder}",
+            f"Setup that ran before it: {'; '.join(contract.setup) or 'none'}",
+        ]
+        if contract.expected_error:
+            parts.append(f"Error that the user sees: {contract.expected_error}")
+        found = self.baseline.original
+        for failure in found.failures[:5]:
+            where = f" at {failure.location.path}:{failure.location.line}" if failure.location else ""
+            test = f"{failure.test}: " if failure.test else ""
+            parts.append(f"Failure: {test}{failure.error_type}: {failure.raw_message[:1000]}{where}")
+        if len(found.failures) > 5:
+            parts.append(f"({len(found.failures) - 5} more failures are in the output)")
+        output = self.recorder.store.output(self.recorder.id, found.execution_id) or ""
+        parts += ["", f"OUTPUT ({found.execution_id}, exit code {found.exit_code})"]
+        parts.append(self._shorten(output, found.execution_id, MAX_SHOWN))
+        return parts + self._code_around_the_failure()
+
+    def _about_the_project(self) -> list[str]:
+        profile, repo = self.baseline.profile, self.baseline.repo
+        parts = ["", "THE PROJECT", f"Languages: {', '.join(profile.languages) or 'unknown'}"]
+        if environment := self.run.environment:
+            parts += _describe(environment)
+        for finding in profile.findings:
+            if finding.topic in ("runtime", "package_manager", "test_runner", "environment_variable"):
+                value = " ".join(part for part in (finding.value, finding.note) if part)
+                source = f" (from {finding.source})" if finding.source else ""
+                parts.append(f"{finding.topic}: {finding.name} {value}{source}".rstrip())
+        manifests = [
+            file.path
+            for file in repo.files
+            if MANIFESTS.fullmatch(file.path.rpartition("/")[2]) and "lock" not in file.path
+        ]
+        for path in manifests[:3]:
+            try:
+                text = text_of(repo, path)
+            except Refused:
+                continue
+            shown, _, last, total = part(text, 1, MAX_SHOWN_AT_START)
+            cut = f" (first {last} of {total} lines)" if last < total else ""
+            parts += ["", f"{path}{cut}:", shown]
+        paths = sorted(file.path for file in repo.files)
+        parts += ["", f"FILES ({len(paths)})", "\n".join(paths[:MAX_LISTED])]
+        if len(paths) > MAX_LISTED:
+            self.usage.shortened += 1
+            parts.append(f"({len(paths) - MAX_LISTED} more)")
+        return parts
+
+    def _code_around_the_failure(self) -> list[str]:
+        place = next((f.location for f in self.baseline.original.failures if f.location), None)
+        if place is None:
+            return []
+        try:
+            lines = text_of(self.baseline.repo, place.path).split("\n")
+        except Refused:
+            return []
+        first = max(1, place.line - 8)
+        shown = "\n".join(line[:300] for line in lines[first - 1 : place.line + 7])
+        return ["", f"CODE AT THE FAILURE ({place.path}, from line {first})", shown]
+
+
+def _describe(environment: Environment) -> list[str]:
+    versions = ", ".join(f"{name} {version}" for name, version in environment.runtimes.items())
+    parts = [f"Runs on: {versions}, {environment.system}"]
+    for language, packages in environment.packages.items():
+        listed = ", ".join(f"{name} {version}" for name, version in list(packages.items())[:60])
+        parts.append(f"Installed {language} packages: {listed or 'none'}")
+    return parts
+
+
+def unpacked(value: Any, kind: str) -> Any:
+    """Models sometimes write a list or a number as text."""
+    if isinstance(value, str) and kind in ("array", "integer"):
+        with contextlib.suppress(ValueError):
+            value = json.loads(value)
+    expected = {"string": str, "integer": int, "array": list}[kind]
+    if not isinstance(value, expected) or isinstance(value, bool):
+        raise Refused(f"{str(value)[:80]!r} should be of type {kind}.")
+    return value
+
+
+def text_of(repo: FrozenRepo, path: str) -> str:
+    """Only files that git tracks, from the frozen copy. Anything else simply isn't there."""
+    try:
+        content = repo.read(path)
+    except KeyError:
+        raise Refused(f"There is no file {path!r} in the project. Paths are relative to its root.") from None
+    if len(content) > MAX_FILE_BYTES or b"\0" in content[:8000]:
+        raise Refused(f"{path} is too large or not a text file. Use search_files or observe.")
+    return content.decode("utf-8", "replace")
+
+
+def part(text: str, first: int, limit: int) -> tuple[str, int, int, int]:
+    """Whole lines from `first` on, up to `limit` characters: text, first line, last line, total."""
+    lines = text.removesuffix("\n").split("\n")
+    first = min(max(1, first), len(lines))
+    shown: list[str] = []
+    size = 0
+    for line in lines[first - 1 :]:
+        size += len(line) + 1
+        if shown and size > limit:
+            break
+        shown.append(line[:limit])
+    return "\n".join(shown), first, first + len(shown) - 1, len(lines)

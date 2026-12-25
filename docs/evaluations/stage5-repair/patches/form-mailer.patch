@@ -1,0 +1,37 @@
+diff --git a/formmailer/message.py b/formmailer/message.py
+index ddc5bc4716ca25cc54bfa4d400b0682fc275dc8a..9078c63333d95e09bdbe025b9cc19356c30d1cd6 100644
+--- a/formmailer/message.py
++++ b/formmailer/message.py
+@@ -1,7 +1,28 @@
+-import cgi
+-
+-
+ def subject(header):
+     """The subject given in a header such as 'form-data; subject="Hello"'."""
+-    _, options = cgi.parse_header(header)
++    if not header:
++        return "(none)"
++    
++    # Split by semicolon to get the parameter part
++    parts = header.split(';')
++    if len(parts) < 2:
++        return "(none)"
++    
++    # Get the parameter part (after the first semicolon)
++    param_part = parts[1].strip()
++    
++    # Parse key=value pairs
++    options = {}
++    for part in param_part.split(';'):
++        part = part.strip()
++        if '=' in part:
++            key, value = part.split('=', 1)
++            key = key.strip().lower()
++            value = value.strip()
++            # Remove quotes if present
++            if value.startswith('"') and value.endswith('"'):
++                value = value[1:-1]
++            options[key] = value
++    
++    return options.get("subject", "(none)")
+     return options.get("subject", "(none)")

@@ -52,3 +52,37 @@ Weaknesses that the six runs show:
 These were fixed after this evaluation, in a commit of its own, and tried on three new practice
 projects. The results above stay as they are. Any later run on these six is a regression check, not
 an independent evaluation.
+
+# Diagnosis and repair together (stage 5)
+
+**The six sample repos: a development regression check, not an independent evaluation.** The agent was
+corrected after its first run on them. One run each on 2026-12-25 with `--fix`, the same model and
+limits as above, and at most 3 repairs of up to 30 minutes. Code and prompts were fixed before the first run, and
+no run was repeated. Before that, the workflow was tried on four other small projects. Only one of
+them needed the Repairer model.
+
+| Repo | Diagnosis | Repair | Written by | Patch right? | Diagnosis: tokens in / out | Repairer: tokens in / out | Seconds |
+|---|---|---|---|---|---|---|---|
+| guest-list | `intervention_validated` | `target_resolved` | Repairer | yes | 15452 / 976 | 4961 / 303 | 102 |
+| trail-log | `intervention_validated` | `target_resolved` | Repairer | yes | 12565 / 756 | 1881 / 256 | 74 |
+| form-mailer | `intervention_validated` | `target_resolved` | Repairer | **no** | 27083 / 1647 | 14617 / 7790 | 341 |
+| rate-cache | `intervention_validated` | `target_resolved` | experiment | **no** | 14137 / 859 | 0 | 59 |
+| split-bill | `intervention_validated` | `verified` | experiment | yes | 14609 / 1014 | 0 | 63 |
+| stock-sheet | `intervention_validated` | `target_resolved` | experiment | yes | 59113 / 2041 | 0 | 110 |
+
+Newcomer accepted a patch for all six. **Only four are right.** The other two make the failing command
+pass and still change what the program does:
+
+- **form-mailer:** the new parser only reads the first parameter. It loses the subject in
+  `form-data; name="a"; subject="Hello"`, which the old code found. It also leaves a dead line.
+- **rate-cache:** `"cacheMinutes": 15` became `"cacheSeconds": 15`, so 15 minutes became 15 seconds.
+
+Neither was reported as "Repair verified", because no test that passed before covers this. This is what
+exit code 3 is for, and why a person has to read the patch. "Patch right?" was graded by the AI assistant
+that wrote the tool.
+
+Every first candidate was accepted, so a retry after a rejection was only seen in tests with a fake
+model, not with the real one.
+
+**A real repository:** one historical bug of `humanize`, chosen and written down before the run. It
+failed: see `evaluations/stage5-repair/real-case.md`.

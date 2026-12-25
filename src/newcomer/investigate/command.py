@@ -28,6 +28,7 @@ from newcomer.investigate.schemas import (
     ExperimentPlan,
     Investigation,
     Record,
+    RepairBudget,
     RepairPlan,
     ReproductionSpec,
     reasons,
@@ -52,8 +53,11 @@ def investigate(argv: Sequence[str]) -> int:
         parser.error("a path and --command are needed, or --show ID")
     if args.json:
         parser.error("--json only works with --show")
-    if args.diagnose and (args.experiments or args.repairs):
-        parser.error("--diagnose finds its own experiments, so it takes no --experiments or --repairs")
+    if (args.diagnose or args.fix) and (args.experiments or args.repairs):
+        parser.error(
+            "--diagnose and --fix find their own experiments and repairs, so they take no --experiments or "
+            "--repairs"
+        )
     return asyncio.run(_investigate(args))
 
 
@@ -89,7 +93,11 @@ async def _investigate(args: argparse.Namespace) -> int:
     try:
         async with AsyncExitStack() as stack:
             store = stack.enter_context(EventStore(args.database))
-            agent = await stack.enter_async_context(open_model(args, args.model)) if args.diagnose else None
+            agent = (
+                await stack.enter_async_context(open_model(args, args.model))
+                if args.diagnose or args.fix
+                else None
+            )
             found = await reproduce(
                 args.path,
                 request,
@@ -102,6 +110,9 @@ async def _investigate(args: argparse.Namespace) -> int:
                 at_once=args.at_once,
                 agent=agent,
                 agent_budget=AgentBudget(max_rounds=args.max_rounds),
+                repair_budget=RepairBudget(max_attempts=args.max_repairs, total_seconds=args.max_minutes * 60)
+                if args.fix
+                else None,
             )
         await write_output(_terminal(found, args.database), "stdout")
     except asyncio.CancelledError:
@@ -152,7 +163,8 @@ def _parser() -> argparse.ArgumentParser:
         "there in the same way. With --experiments, it then tries the changes in that file, each in a "
         "container of its own. With --repairs, it checks the repairs in that file from scratch and saves "
         "each as a patch. With --diagnose, a model on this computer looks for the cause with experiments of "
-        "its own. It can't repair anything yet.",
+        "its own. With --fix, it then also looks for a repair, which is checked in the same way. Your "
+        "files are never changed: you get a patch.",
         epilog="Exit codes: 0 a repair was verified, 1 the failure was reproduced (no repair, or it was "
         "rejected; with --diagnose, a cause was found), "
         "2 error, 3 a repair was verified but there were no regression tests, 4 blocked, "
@@ -219,16 +231,28 @@ def _parser() -> argparse.ArgumentParser:
         metavar="N",
         type=positive_float,
         default=defaults.total_seconds / 60,
-        help="time limit for all experiments together (default %(default)g)",
+        help="time limit for all experiments together, and again for a repair (default %(default)g)",
     )
-    agent = parser.add_argument_group("finding the cause with a local model")
+    agent = parser.add_argument_group("finding the cause and a repair with a local model")
     agent.add_argument(
         "--diagnose",
         action="store_true",
         help="let a model on this computer investigate; it uses the limits for experiments, and "
         "--max-minutes includes its own time",
     )
-    add_model(agent, "investigates")
+    agent.add_argument(
+        "--fix",
+        action="store_true",
+        help="like --diagnose, and then write a patch and verify it from scratch; it is saved, never applied",
+    )
+    agent.add_argument(
+        "--max-repairs",
+        metavar="N",
+        type=positive_int,
+        default=RepairBudget().max_attempts,
+        help="patches to verify before giving up (default %(default)s)",
+    )
+    add_model(agent, "investigates and repairs")
     agent.add_argument(
         "--max-rounds",
         metavar="N",

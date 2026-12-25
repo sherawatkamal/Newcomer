@@ -1,6 +1,8 @@
 """Runs the Diagnostic Agent once on each broken sample repo, with the real local model. Only when asked:
 
-uv run python -m tests.live.investigate OUTPUT_FOLDER [SAMPLE_REPO ...]
+uv run python -m tests.live.investigate OUTPUT_FOLDER [--fix] [SAMPLE_REPO ...]
+
+With --fix, it then also looks for a repair, as the command does.
 
 It uses the command's own defaults and gives the agent only what a user would: the repo and the
 failing command. Every run is written down as it ends, whatever came out. It counts, and a person
@@ -15,9 +17,16 @@ import tempfile
 import time
 from pathlib import Path
 
+from newcomer.investigate import repair_prompts
 from newcomer.investigate.agent_prompts import DIAGNOSTIC_AGENT, TOOLS
 from newcomer.investigate.reproduce import Request, reproduce
-from newcomer.investigate.schemas import AgentBudget, ExperimentBudget, Intervene, Investigation
+from newcomer.investigate.schemas import (
+    AgentBudget,
+    ExperimentBudget,
+    Intervene,
+    Investigation,
+    RepairBudget,
+)
 from newcomer.investigate.store import EventStore
 from newcomer.models.ollama import prepare_ollama
 from newcomer.models.openai_compatible import OpenAICompatibleProvider
@@ -72,18 +81,44 @@ def measure(answer: BrokenAnswer, found: Investigation, seconds: float) -> dict[
         "model_seconds": usage.model_seconds if usage else 0,
         "agent_seconds": usage.seconds if usage else 0,
         "total_seconds": round(seconds, 1),
+        **(measure_repair(found) if found.repair_outcome else {}),
     }  # fmt: skip
+
+
+def measure_repair(found: Investigation) -> dict[str, object]:
+    ended, usage = found.repair_outcome, found.repairer
+    assert ended and usage
+    accepted = next((r for r in found.repairs if r.candidate.id == ended.candidate_id), None)
+    return {
+        "repair": ended.outcome,
+        "repair_reason": ended.reason,
+        "repair_attempts": ended.attempts,
+        "repair_verdicts": [
+            state.result.verdict if state.result else "unfinished" for state in found.repairs
+        ],
+        "repair_sources": [state.candidate.source for state in found.repairs],
+        "repair_explanation": accepted.candidate.proposal.explanation if accepted else "",
+        "repair_edits": [e.model_dump() for e in accepted.candidate.proposal.edits] if accepted else [],
+        "patch_sha256": accepted.patch.sha256 if accepted and accepted.patch else "",
+        "repairer_replies": usage.turns,
+        "repairer_refused_calls": usage.refused_calls,
+        "repairer_input_tokens": usage.input_tokens,
+        "repairer_output_tokens": usage.output_tokens,
+        "repair_seconds": usage.seconds,
+    }
 
 
 def frozen_settings(provider: OpenAICompatibleProvider) -> dict[str, object]:
     source = hashlib.sha256()
     for path in sorted(Path("src/newcomer").rglob("*.py")):
         source.update(path.read_bytes())
-    prompt = DIAGNOSTIC_AGENT + json.dumps([[t.name, t.description, t.parameters] for t in TOOLS])
+    told = [[t.name, t.description, t.parameters] for t in [*TOOLS, *repair_prompts.TOOLS]]
+    prompt = DIAGNOSTIC_AGENT + repair_prompts.REPAIRER + json.dumps(told)
     return {
         "model": provider.settings,
         "agent_budget": AgentBudget().model_dump(),
         "experiment_budget": ExperimentBudget().model_dump(),
+        "repair_budget": RepairBudget().model_dump(),
         "containers_at_once": 2,
         "source_sha256": source.hexdigest(),
         "prompt_and_tools_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
@@ -91,7 +126,7 @@ def frozen_settings(provider: OpenAICompatibleProvider) -> dict[str, object]:
     }
 
 
-async def main(folder: Path, only: list[str]) -> None:
+async def main(folder: Path, only: list[str], *, fix: bool) -> None:
     results = folder / "results.jsonl"
     name = await prepare_ollama(BASE_URL, MODEL, CONTEXT, print)
     provider = OpenAICompatibleProvider(
@@ -115,6 +150,7 @@ async def main(folder: Path, only: list[str]) -> None:
                             limits=SandboxLimits(),
                             log=lambda line: print(line, flush=True),
                             agent=provider,
+                            repair_budget=RepairBudget() if fix else None,
                         )
                         row = measure(answer, found, time.monotonic() - started)
                     except Exception as error:  # a run that breaks is a result too
@@ -131,4 +167,4 @@ if __name__ == "__main__":
     output.mkdir(parents=True, exist_ok=True)
     if (output / "results.jsonl").exists():
         sys.exit(f"{output} has results. They are never replaced: choose another folder.")
-    asyncio.run(main(output, sys.argv[2:]))
+    asyncio.run(main(output, [name for name in sys.argv[2:] if name != "--fix"], fix="--fix" in sys.argv))

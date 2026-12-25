@@ -1,6 +1,7 @@
 """Shows an investigation in the terminal. Everything comes from the saved events."""
 
 import json
+import shlex
 import textwrap
 from collections.abc import Iterator
 from pathlib import Path
@@ -11,15 +12,18 @@ from newcomer.investigate.schemas import (
     DiagnosisOutcome,
     Event,
     ExperimentState,
+    HypothesisState,
     Investigation,
     Observe,
     Outcome,
+    RepairEnd,
     RepairState,
     SuiteRun,
     Verdict,
     VerificationResult,
 )
 from newcomer.investigate.store import EventStore
+from newcomer.redact import safe
 
 HEADLINES: dict[Outcome, str] = {
     "reproduced": "Reproduced",
@@ -47,7 +51,10 @@ EXIT_CODES: dict[Outcome, int] = {
 }
 VERDICTS: dict[Verdict, tuple[str, int]] = {
     "verified": ("Repair verified", 0),
-    "verified_without_regression_tests": ("Repair verified, but without regression tests", 3),
+    "verified_without_regression_tests": (
+        "The failure is gone with this patch, but it is not fully verified",
+        3,
+    ),
     "error": ("Verification failed to run", 2),
     "inconclusive": ("Repair not decided", 5),
     "rejected": ("Repair rejected", 1),
@@ -63,16 +70,28 @@ DIAGNOSES: dict[DiagnosisOutcome, tuple[str, int]] = {
     "error": ("The investigation broke", 2),
     "cancelled": ("Cancelled", 130),
 }
+REPAIR_CODES: dict[RepairEnd, int] = {"cancelled": 130, "error": 2}
+"""Without an accepted patch, if a model looked for one. Everything else is 1: the failure is still there."""
 MAX_TESTS = 5
+MAX_PATCH_LINES = 60
 
 
 def exit_code(investigation: Investigation) -> int:
     assert investigation.conclusion
+    if _no_repair(investigation):
+        assert investigation.repair_outcome
+        return REPAIR_CODES.get(investigation.repair_outcome.outcome, 1)
     if best := _best(investigation):
         return VERDICTS[best.verdict][1]
     if investigation.diagnosis and investigation.conclusion.outcome == "reproduced":
         return DIAGNOSES[investigation.diagnosis.outcome][1]
     return EXIT_CODES[investigation.conclusion.outcome]
+
+
+def _no_repair(investigation: Investigation) -> bool:
+    """A model looked for a repair, and none was accepted."""
+    ended = investigation.repair_outcome
+    return bool(ended and ended.outcome not in ("verified", "target_resolved", "not_started"))
 
 
 def _best(investigation: Investigation) -> VerificationResult | None:
@@ -93,10 +112,15 @@ def render_terminal(
     diagnosis = investigation.diagnosis
     if diagnosis and conclusion and conclusion.outcome == "reproduced":
         title = f"{DIAGNOSES[diagnosis.outcome][0]}. {diagnosis.reason}"
-    if best := _best(investigation):
+    if _no_repair(investigation):
+        assert investigation.repair_outcome
+        title = f"Cause found, but no repair was verified. {investigation.repair_outcome.reason}"
+    elif best := _best(investigation):
         which = f" ({best.candidate_id})" if len(investigation.repairs) > 1 else ""
         title = f"{VERDICTS[best.verdict][0]}{which}. {best.reason}"
     lines = ["", *textwrap.wrap(title, max(40, width - 1)), ""]
+    if investigation.repair_outcome:
+        lines += [*_stages(investigation, width), ""]
 
     def add(label: str, text: str, most: int = 4) -> None:
         room = max(30, width - 14)
@@ -165,11 +189,17 @@ def render_terminal(
     for repair in investigation.repairs:
         lines.append("")
         add(repair.candidate.id, repair.candidate.proposal.explanation)
+        if source := _SOURCES[repair.candidate.source]:
+            add("", f"{source} {repair.candidate.based_on}".strip())
         for label, text in _repair(repair, patches):
             if label == "Patch":
                 lines.append(f"  {label:<11}{text}")  # in one piece, so that it can be copied
             else:
                 add(label, text)
+    if (usage := investigation.repairer) and usage.turns:
+        lines.append("")
+        add("Repairer", _usage(usage))
+    lines += _patch_text(investigation, patches)
     if limits := _all_limits(investigation):
         lines.append("")
         for number, limit in enumerate(limits):
@@ -203,9 +233,63 @@ def _all_limits(investigation: Investigation) -> list[str]:
     return list(dict.fromkeys(limits))
 
 
+_SOURCES = {
+    "given": "",
+    "experiment": "The edits of an experiment, unchanged and without asking the model:",
+    "model": "Written by the model, based on",
+}
+
+
+def _stages(investigation: Investigation, width: int) -> Iterator[str]:
+    """How far it got. Each stage needs evidence of its own, so none stands for another."""
+    ended, diagnosis = investigation.repair_outcome, investigation.diagnosis
+    assert ended
+    validated = [s.hypothesis.id for s in investigation.hypotheses if _was_validated(investigation, s)]
+    which = f" ({', '.join(validated)})" if validated else ""
+    proposed = len(investigation.repairs)
+    resolved = ended.outcome in ("verified", "target_resolved")
+    verified = ended.outcome == "verified"
+    unknown = " (nothing that passed before could show it)" if resolved and not verified else ""
+    supported = bool(diagnosis and diagnosis.outcome in ("intervention_validated", "evidence_supported"))
+    for reached, what in (
+        (True, f"Failure reproduced in {len(investigation.runs)} new containers"),
+        (supported, "Diagnosis supported by experiments"),
+        (bool(validated), f"Cause confirmed by a change that removed the failure{which}"),
+        (bool(proposed), f"Repairs proposed: {proposed}"),
+        (resolved, "Failure gone in another new container, with the saved patch"),
+        (verified, f"What worked before still works{unknown}"),
+    ):
+        mark = f"  [{'x' if reached else ' '}] "
+        yield from textwrap.wrap(what, max(40, width - 1), initial_indent=mark, subsequent_indent=" " * 6)
+
+
+def _was_validated(investigation: Investigation, state: HypothesisState) -> bool:
+    """Also if a repair has since given it another status."""
+    return any(
+        one.result and (one.result.outcome, one.result.prediction) == ("target_passes", "met")
+        for one in investigation.experiments
+        if one.experiment.proposal.hypothesis_id == state.hypothesis.id
+    )
+
+
+def _patch_text(investigation: Investigation, patches: Path | None) -> list[str]:
+    """The accepted patch itself, so that it can be read before it is used."""
+    ended = investigation.repair_outcome
+    state = next((r for r in investigation.repairs if ended and r.candidate.id == ended.candidate_id), None)
+    if not state or not state.patch or not patches or not (patches / state.patch.file).is_file():
+        return []
+    file = patches / state.patch.file
+    shown = str(safe(file.read_text("utf-8", "replace"))).rstrip("\n").split("\n")
+    more = [f"[... {len(shown) - MAX_PATCH_LINES} more lines]"] if len(shown) > MAX_PATCH_LINES else []
+    text = [f"    {line}".rstrip() for line in [*shown[:MAX_PATCH_LINES], *more]]
+    use = f"  Your files were not changed. After reading it: git apply {shlex.quote(str(file))}"
+    return ["", "  The patch:", "", *text, "", use]
+
+
 def _usage(usage: AgentUsage) -> str:
+    rounds = f"{usage.rounds} rounds, " if usage.rounds else ""
     return (
-        f"{usage.model.get('model', 'unknown model')}: {usage.turns} replies, {usage.rounds} rounds, "
+        f"{usage.model.get('model', 'unknown model')}: {usage.turns} replies, {rounds}"
         f"{usage.refused_calls} refused calls, {usage.input_tokens} tokens read and {usage.output_tokens} "
         f"written, {usage.model_seconds:.0f} of {usage.seconds:.0f} s in the model"
     )
@@ -293,6 +377,13 @@ def _describe(event: Event) -> str:
             return f"{run}{verdict}, {seconds} s"
         case "baseline_failed" | "repairs_stopped", {"reason": reason}:
             return str(reason)
+        case "repair_started", {"hypothesis": of, "based_on": based_on, "reuses_edits": reuses}:
+            how = "its edits are the patch" if reuses else "the model writes the patch"
+            return f"{of}, {based_on or 'no experiment'}: {how}"
+        case "repair_retried", {"after": after, "verdict": verdict}:
+            return f"after {after}: {verdict}"
+        case "repair_ended", {"repair_outcome": {"outcome": outcome, "reason": reason}}:
+            return f"{outcome}. {reason}"
         case "model_requested", {"turn": turn}:
             return f"reply {turn}"
         case "model_replied", {"turn": turn, "calls": calls, "seconds": seconds}:

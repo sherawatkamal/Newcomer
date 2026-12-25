@@ -82,8 +82,17 @@ uv run newcomer path/to/repo --run "ls -la"
 
 ## Investigate a failing command
 
-> **Being built.** It can reproduce a failure, look for the cause, and verify your repair, but it
-> can't come up with a repair yet.
+> **Being built.** It works end to end, but it was only tried on small projects with a small model.
+
+```sh
+uv run newcomer investigate path/to/repo --command "npm test" --fix
+```
+
+This reproduces the failure, finds the cause, writes a patch, and verifies that patch from scratch.
+Your files are never changed: you get a patch to read and apply yourself. You can also run each
+part alone, as described below.
+
+### Reproduce a failure
 
 ```sh
 uv run newcomer investigate path/to/repo --command "npm test" --expect "503 !== 500"
@@ -114,6 +123,22 @@ get the likely cause, the experiments behind it, and what was ruled out.
 that this is the only cause, and the model's explanation can still be wrong, so read it
 critically. To limit the work, use `--max-rounds`, `--max-experiments` and `--max-minutes`. To
 choose another Ollama model, pass `--model`.
+
+### Let it write the repair too
+
+`--fix` does the same and goes on. If the change that worked only edited files, that change
+becomes the patch. If it installed another version or set a variable in the container, the model
+writes a lasting change instead, for example to `requirements.txt`. Every patch is verified as
+described under "Verify a repair". If one is rejected, the model sees why and tries again, up to
+`--max-repairs` times (default 3).
+
+The report shows how far it got: reproduced, cause supported, cause confirmed by a change, repair
+proposed, failure gone, and what worked before still works. Only if all of that holds is it "Repair
+verified", with exit code 0. Without tests that passed before, the exit code is 3. If no
+repair is accepted, you still get the diagnosis, with exit code 1.
+
+It can't add new files, and it can't rebuild a lockfile. The Python or Node version that the setup uses
+stays fixed, so it looks for a change to the code instead.
 
 ### Test your explanations
 

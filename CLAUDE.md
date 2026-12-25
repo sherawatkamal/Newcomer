@@ -54,7 +54,8 @@ the other was `inconclusive`. Steps 5 and 6 are paused in favor of `investigate`
 ### `investigate`
 
 Stages 0 to 8 are in the plan. Stages 0 (foundations), 1 (reproduce), 2 (experiments) and
-3 (verify) are done, and call no model. Stage 4 (the Diagnostic Agent) is done.
+3 (verify) are done, and call no model. Stage 4 (the Diagnostic Agent) is done. Stage 5 (the Repairer)
+is done, but not release-ready: two of six accepted patches were wrong.
 
 - `newcomer investigate <path> --command "..."` runs the contract in two new containers.
   `--show ID` shows a saved investigation, and `--json` all of it.
@@ -75,7 +76,12 @@ Stages 0 to 8 are in the plan. Stages 0 (foundations), 1 (reproduce), 2 (experim
   after the result was known decides nothing.
 - A failed prediction makes a hypothesis `weakened`, never refuted. `builds_on` repeats an earlier
   experiment's changes in a clean container; every change is in the record.
-- `tests/live/investigate.py` evaluates the agent on the broken repos. Its rubric is written before the
+- `--fix` also repairs: `repair.py` is the loop, `repair_prompts.py` the prompt and tools. Validated
+  edits are the patch, without the model. Otherwise the model writes one. `verify.py` decides about
+  both in the same way. `tool_loop.py` holds what both agents share.
+- Both agents' prompts are the same for every project, and `RepairOutcome` never says `verified`
+  without regression evidence (`target_resolved`).
+- `tests/live/investigate.py` evaluates the agent on the broken repos, with `--fix` the repair too. Its rubric is written before the
   runs, and results are never replaced.
 - In a container of the base image, `docker diff` lists every repo file as added. Compare
   protected files by content there (`Policy.check_copy`).

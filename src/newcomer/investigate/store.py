@@ -203,6 +203,8 @@ def read_investigation(store: EventStore, investigation_id: str) -> Investigatio
                 fields["baseline"] = data["baseline"]
             case "verification_finished":
                 run["result"] = data["result"]
+            case "repair_ended":
+                fields |= {"repair_outcome": data["repair_outcome"], "repairer": data["usage"]}
             case "repairs_stopped":
                 fields["repairs_note"] = data["reason"]
             case "runs_compared":
