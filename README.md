@@ -21,7 +21,7 @@ Newcomer runs your project in fresh Docker containers, with an AI model on your 
 ## Requirements
 
 - **macOS or Linux.** Windows is not supported for now.
-- Python 3.11 or newer, and [uv](https://docs.astral.sh/uv/)
+- Python 3.11 or newer. The source also needs [uv](https://docs.astral.sh/uv/)
 - Docker, installed and running
 - Git
 - [Ollama](https://ollama.com), installed and running, with a model that can use
@@ -29,13 +29,17 @@ Newcomer runs your project in fresh Docker containers, with an AI model on your 
   8 GB of free memory, on top of what Docker uses. Without a model, only the parts that
   need none work.
 
-It isn't on PyPI yet, so get the source:
+Until the first release is on [PyPI](https://pypi.org/project/newcomer/), use the source, which needs uv:
 
 ```sh
 git clone https://github.com/sherawatkamal/Newcomer.git newcomer
 cd newcomer
 uv run newcomer doctor
 ```
+
+Once it is there, `pip install newcomer` is enough, or `pip install 'newcomer[web]'` with the dashboard. The package
+contains the dashboard's built pages, so it needs no Node.js, npm or uv. The commands below are for the source:
+with the package, leave out `uv run`.
 
 `doctor` checks all of the above, and says what to do about what is missing. It installs and
 changes nothing.
@@ -266,7 +270,8 @@ again. Other programs can use both with `--json`: see [the interfaces](https://g
 
 ### Use the dashboard
 
-To start, watch and read investigations in a browser:
+To start, watch and read investigations in a browser. From the source, build its pages first, which needs
+Node.js 22.18 or newer. With `newcomer[web]` from PyPI, once it is there, only `newcomer serve` is needed.
 
 ```sh
 (cd dashboard && npm ci && npm run build)   # once, to build the pages

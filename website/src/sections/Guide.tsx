@@ -179,6 +179,10 @@ export function Guide() {
           <p>Then start it. The browser opens by itself, and Ctrl+C ends it.</p>
           <CopyCommand command="uv run --extra web newcomer serve" />
           <p>
+            Once Newcomer is on PyPI, <code className={`${code} [overflow-wrap:anywhere]`}>pip install &#39;newcomer[web]&#39;</code> will
+            include the built pages, so it won&rsquo;t need Node.js, npm or uv. It isn&rsquo;t there yet.
+          </p>
+          <p>
             It listens only on your computer. The link that it prints gives access until it stops, so don&rsquo;t share it.
           </p>
         </Part>

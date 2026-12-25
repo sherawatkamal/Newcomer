@@ -70,6 +70,7 @@ jobs:
           - { name: verify, tests: "tests/docker/test_verify.py tests/docker/test_accept.py", only: "" }
           - { name: verify repos, tests: tests/docker/test_verify_repos.py, only: "" }
           - { name: diagnose and repair, tests: "tests/docker/test_diagnose.py tests/docker/test_repair.py", only: "" }
+          - { name: dashboard, tests: tests/docker/test_dashboard.py, only: "" }
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
