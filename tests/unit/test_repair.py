@@ -80,7 +80,9 @@ def go(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Go:
         diagnosis: str = "intervention_validated",
         worked: bool = True,
         attempts: int = 3,
+        accept: tuple[str, ...] = (),
     ) -> Repaired:
+        contract = CONTRACT.model_copy(update={"acceptance": accept})
         model = FakeProvider(*replies)
 
         class TableVerifier(Verifier):
@@ -97,11 +99,11 @@ def go(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Go:
         with EventStore(tmp_path / "db") as store, freeze_repo(root) as repo:
             recorder = Recorder(store, "inv")
             recorder.record("investigation_started", repo="repo", snapshot_sha256=repo.sha256, notes=[])
-            recorder.record("contract_frozen", contract=CONTRACT, sha256=CONTRACT.sha256, given=[])
+            recorder.record("contract_frozen", contract=contract, sha256=contract.sha256, given=[])
             output = store.save_output("inv", "run1-target", "ZeroDivisionError: division by zero\n")
             original = fingerprint("run1-target", output, 1, truncated=False)
             _record_diagnosis(recorder, change, diagnosis, worked)
-            baseline = Baseline(repo, profile_repo(repo), CONTRACT, "base", original)
+            baseline = Baseline(repo, profile_repo(repo), contract, "base", original)
             asyncio.run(
                 repair(
                     model, baseline, Run(number=1, status="failed", fingerprint=original), recorder,
@@ -185,7 +187,9 @@ def test_a_temporary_change_needs_the_model(go: Go) -> None:
     assert found.repairs[0].candidate.source == "model"
     assert found.repair_outcome and found.repair_outcome.outcome == "target_resolved"
     assert exit_code(found) == 3
-    assert "not fully verified" in screen
+    assert "the patch may still be wrong: review it" in screen
+    assert found.hypotheses[0].status == "target_resolved" and "repair verified" not in screen
+    assert "No checks of the behavior (--accept)" in screen
     assert "[ ] What worked before still works (nothing that passed before could show it)" in screen
     assert found.repairer and found.repairer.input_tokens == 100
 
@@ -280,10 +284,30 @@ def test_a_model_that_breaks_is_an_error(go: Go) -> None:
 
 def test_the_repairer_has_no_way_to_decide_or_run_anything() -> None:
     fields = {name for tool in TOOLS for name in tool.parameters["properties"]}
-    assert fields == {"path", "first_line", "text", "output_id", "explanation", "edits", "reason"}
+    assert fields == {
+        "path",
+        "first_line",
+        "last_line",
+        "text",
+        "output_id",
+        "explanation",
+        "edits",
+        "reason",
+    }
     from tests.broken_answers import ANSWERS, REPAIRS
 
     told = (REPAIRER + str(TOOLS)).lower()
     hints = [answer.folder for answer in ANSWERS] + ["werkzeug", "dateutil", "cgi", "csv", "cache", "round"]
     hints += [new.strip().lower() for edits in REPAIRS.values() for _, _, new in edits]
     assert not [hint for hint in hints if hint in told]
+
+
+def test_the_repairer_learns_that_there_are_checks_but_not_which(go: Go) -> None:
+    check = "python -c 'import settings; assert settings.SIZE == 7'"
+    found, model, screen, _ = go(
+        fix("rich==13.9.4"), table={"rich==13.9.4": ("verified", "All good.")}, accept=(check,)
+    )
+    assert "The user's own checks of the behavior: 1." in model.received[0]
+    assert "== 7" not in "".join(model.received)
+    assert found.contract and found.contract.acceptance == (check,)
+    assert "[x] Your checks of the behavior pass: 1" in screen

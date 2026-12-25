@@ -5,6 +5,7 @@ import subprocess
 from collections.abc import Sequence
 from itertools import pairwise
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -120,6 +121,24 @@ def test_experiments_start_equal_and_do_not_see_each_other(tmp_path: Path) -> No
     assert statuses(found) == ["intervention_validated", "proposed"]
 
 
+def test_an_observation_can_see_what_changes_do(tmp_path: Path) -> None:
+    def after(command: str, *changes: object, **expectation: Any) -> dict[str, Any]:
+        seen = look(command, **expectation)
+        return {**seen, "action": {**seen["action"], "changes": changes}}
+
+    show = "cat settings.txt; echo mode=$MODE"
+    experiments = [
+        after(show, RIGHT, variable("MODE", "one"), contains="right\nmode=one\n"),
+        look(show, contains="wrong\nmode=\n"),
+        after("cat app.py", edit("tests/test_app.py", "True", "1"), exit_code=0),
+        after("echo x >> settings.txt", RIGHT, exit_code=0),
+    ]
+    found = investigate(tmp_path, experiments).finish()
+    assert outcomes(found) == ["observed", "observed", "invalid", "invalid"]
+    assert [result.prediction for result in results(found)[:2]] == ["met", "met"]
+    assert statuses(found) == ["supported", "proposed"], "looking never proves a cause"
+
+
 def test_changes_of_protected_files_make_an_experiment_invalid(tmp_path: Path) -> None:
     experiments = [
         change(edit("tests/test_app.py", "True", "1")),
@@ -211,12 +230,17 @@ def test_kill_9_keeps_what_was_recorded(tmp_path: Path) -> None:
 
 
 def test_budgets(tmp_path: Path) -> None:
-    experiments = [mode("a"), look("sleep 600", of="H2", exit_code=0), mode("good")]
+    experiments = [mode("a"), look("sleep 600", of="H2", exit_code=0), mode("b"), mode("good")]
     case = investigate(tmp_path, experiments, "--max-experiments", "2", "--max-minutes", "0.25")
     found = case.finish()
-    assert outcomes(found) == ["different_failure", "budget_exhausted", "budget_exhausted"]
+    assert outcomes(found) == [
+        "different_failure",
+        "budget_exhausted",
+        "different_failure",
+        "budget_exhausted",
+    ]
     assert "15 s" in results(found)[1].reason
-    assert "All 2 experiments" in results(found)[2].reason
+    assert "All 2 experiments" in results(found)[3].reason
     assert not image_exists(case.image())
 
 

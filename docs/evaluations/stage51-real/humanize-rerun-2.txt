@@ -1,0 +1,301 @@
+
+Repair verified. The original failure is gone, and everything that passed
+before still passes.
+
+  [x] Failure reproduced in 2 new containers
+  [x] Diagnosis supported by experiments
+  [x] Cause confirmed by a change that removed the failure (H2)
+  [x] Repairs proposed: 1
+  [x] Failure gone in another new container, with the saved patch
+  [x] What worked before still works
+  [ ] No checks of the behavior (--accept)
+
+  Command    python -c "import datetime as dt, humanize; assert
+             humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191
+             years, 9 months and 10 days'"
+  Setup      python -m pip install -e '.[tests]'
+  Expected   OverflowError
+  Error      OverflowError: date value out of range
+  At         src/humanize/time.py:66, in _abs_timedelta
+  Run 1      failed, exit code 1
+  Run 2      failed, exit code 1
+  Ran on     Python 3.14.11, Debian GNU/Linux 13 (trixie), aarch64
+  Compared   same. The exit code, the errors, their messages and places are the
+             same.
+
+  Diagnosis  The _abs_timedelta function in src/humanize/time.py uses datetime
+             arithmetic (now - (now + delta)) to compute an absolute timedelta.
+             When delta is a very large negative number (like -800,000 days),
+             the intermediate date (now + delta) falls outside Python's
+             datetime range (year 1-9999), causing an OverflowError. The fix is
+             to use timedelta's negation (-delta) instead of datetime
+             arithmetic, since timedelta can represent much larger ranges than
+             datetime.
+             Written by the model. Based on: exp2
+  Agent      qwen3.5:9b: 6 replies, 2 changes in 2 rounds, 0 observations, 0
+             refused calls, 32209 tokens read and 1815 written, 72 of 94 s in
+             the model
+
+  H1         The _abs_timedelta function uses datetime arithmetic (now - (now +
+             delta)) which fails when the resulting date is outside Python's
+             datetime range (year 1-9999).
+             -> proposed. No experiment has decided it.
+
+  H2         The fix is to use timedelta's built-in abs() method instead of
+             datetime arithmetic to compute absolute timedeltas.
+             -> repair verified. fix1, which is based on it, met the contract
+             in a new container.
+    exp1     edit src/humanize/time.py: 'if delta.days < 0: now = _now() return
+             now - (now + [...]' -> 'if delta.days < 0: return delta return
+             delta' => different failure, prediction undecided. It fails in
+             another way than before. The error type differs. A different [...]
+    exp2     edit src/humanize/time.py: 'if delta.days < 0: now = _now() return
+             now - (now + [...]' -> 'if delta.days < 0: return -delta return
+             delta' => target passes, prediction met. The failing command
+             passes after the change. This is what was predicted.
+
+  H3         The Python version or datetime configuration is causing the
+             overflow, but this is unlikely since Python 3.11+ should support
+             the same datetime range.
+             -> proposed. No experiment has decided it.
+
+  fix1       The _abs_timedelta function in src/humanize/time.py uses datetime
+             arithmetic (now - (now + delta)) to compute an absolute timedelta.
+             When delta is a very large negative number (like -800,000 days),
+             the intermediate date (now + delta) falls outside Python's [...]
+             The edits of an experiment, unchanged and without asking the
+             model: exp2
+  Changes    src/humanize/time.py (lines added and removed: 3)
+  Patch      ~/.newcomer/evaluations/stage51/patches/inv-20261225-104628-34e1ee-fix1.patch
+             -> verified. The original failure is gone, and everything that
+             passed before still passes.
+    policy   ok. Nothing protected is changed. 3 lines in src/humanize/time.py.
+    patch    ok. The saved patch was applied, checked by its hash.
+    setup    ok. Installed from scratch.
+    versions ok. The same as without the patch.
+    target   ok. The failing command passes now.
+    tests    ok. python -m pytest: All 744 tests that passed before still pass.
+  Before/now python -m pytest: 744 passed, 134 skipped -> 744 passed, 134
+             skipped
+
+  Please review it: tests can miss a mistake. To have the behavior that
+  you expect checked as well, use --accept.
+
+  The patch:
+
+    diff --git a/src/humanize/time.py b/src/humanize/time.py
+    index 7c4a28eb73a73764bef7563e05867285b046e8ea..d276f46fb122d79659c70ea9834fb42da655a388 100644
+    --- a/src/humanize/time.py
+    +++ b/src/humanize/time.py
+    @@ -62,8 +62,7 @@ def _abs_timedelta(delta: dt.timedelta) -> dt.timedelta:
+             datetime.timedelta: Absolute timedelta.
+         """
+         if delta.days < 0:
+    -        now = _now()
+    -        return now - (now + delta)
+    +        return -delta
+         return delta
+
+
+
+  Your files were not changed. After reading it: git apply ~/.newcomer/evaluations/stage51/patches/inv-20261225-104628-34e1ee-fix1.patch
+
+  Limits     File checks compare the container before and after. They miss a
+             file that was changed and changed back, and don't judge changes
+             outside the repo, such as in an installed test runner.
+             Removing the failure is evidence for the hypothesis, not proof of
+             a unique root cause, and not a verified repair: the regression
+             commands were not run.
+             Verified means that the patch meets this contract. It doesn't
+             prove that the patch is right: tests can miss a mistake, and code
+             can pretend to succeed. A person should read it.
+             Each command ran once with the patch, so a test that fails only
+             sometimes can mislead.
+
+  Everything recorded: newcomer investigate --show inv-20261225-104628-34e1ee --database ~/.newcomer/evaluations/stage51/humanize-dev.db
+
+Events
+
+   1  15:46:28  investigation_started       humanize
+   2  15:46:28  profile_recorded
+   3  15:46:28  contract_frozen             a6a847ff94221caabba773ebe11032c6f06c28a5de1e8a3959dcebf935d1b764
+   4  15:46:29  run_started                 run 1: newcomer-113e53166b36
+   5  15:46:29  run_started                 run 2: newcomer-23534846431c
+   6  15:46:29  command_started             run 2: python -m pip install -e '.[tests]'
+   7  15:46:29  command_started             run 1: python -m pip install -e '.[tests]'
+   8  15:46:40  command_finished            run 1: run1-setup1: exit 0, 10.85 s
+   9  15:46:40  command_finished            run 2: run2-setup1: exit 0, 11.2 s
+  10  15:46:40  environment_recorded        run 1:
+  11  15:46:40  command_started             run 1: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+  12  15:46:41  command_finished            run 1: run1-target: exit 1, 0.07 s
+  13  15:46:41  failure_fingerprinted       run 1: python_error, 1 failure(s)
+  14  15:46:41  environment_recorded        run 2:
+  15  15:46:41  command_started             run 2: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+  16  15:46:41  run_finished                run 1: failed
+  17  15:46:41  command_finished            run 2: run2-target: exit 1, 0.07 s
+  18  15:46:41  failure_fingerprinted       run 2: python_error, 1 failure(s)
+  19  15:46:41  run_finished                run 2: failed
+  20  15:46:41  runs_compared               same
+  21  15:46:41  agent_started
+  22  15:46:42  preparation_started         newcomer-f7a231adea34
+  23  15:46:42  command_started             prepare: python -m pip install -e '.[tests]'
+  24  15:46:52  command_finished            prepare: prepare-setup1: exit 0, 10.06 s
+  25  15:46:52  environment_recorded        prepare:
+  26  15:46:55  environment_prepared        newcomer-prepared:9cfa74219a78
+  27  15:46:56  control_started             newcomer-18def7884e9d
+  28  15:46:56  command_started             control: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+  29  15:46:56  command_finished            control: control-target: exit 1, 0.07 s
+  30  15:46:57  control_finished            same
+  31  15:46:57  model_requested             reply 1
+  32  15:47:21  model_replied               reply 1: read_file, 23.6 s
+  33  15:47:21  file_inspected              src/humanize/time.py, lines 50 to 100
+  34  15:47:21  model_requested             reply 2
+  35  15:47:29  model_replied               reply 2: read_file, 7.4 s
+  36  15:47:29  file_inspected              src/humanize/time.py, lines 1 to 49
+  37  15:47:29  model_requested             reply 3
+  38  15:47:41  model_replied               reply 3: propose_hypotheses, 12.7 s
+  39  15:47:41  hypothesis_proposed         H1: The _abs_timedelta function uses datetime arithmetic (now - (now + delta)) which fails when the resulting date is outside Python's datetime range (year 1-9999).
+  40  15:47:41  hypothesis_proposed         H2: The fix is to use timedelta's built-in abs() method instead of datetime arithmetic to compute absolute timedeltas.
+  41  15:47:41  hypothesis_proposed         H3: The Python version or datetime configuration is causing the overflow, but this is unlikely since Python 3.11+ should support the same datetime range.
+  42  15:47:41  model_requested             reply 4
+  43  15:47:49  model_replied               reply 4: test_change, 8.0 s
+  44  15:47:49  experiment_scheduled        exp1: for H2
+  45  15:47:50  experiment_started          exp1: newcomer-02047064c5eb, waited 0.002 s
+  46  15:47:50  intervention_applied        exp1: edited src/humanize/time.py
+  47  15:47:51  command_started             exp1: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+  48  15:47:52  command_finished            exp1: exp1-target: exit 1, 0.09 s
+  49  15:47:52  observation_recorded        exp1: AssertionError:
+  50  15:47:52  experiment_completed        exp1: different_failure, 2.973 s
+  51  15:47:52  model_requested             reply 5
+  52  15:48:05  model_replied               reply 5: test_change, 12.9 s
+  53  15:48:05  investigation_replanned     round 2, after exp1: different_failure, prediction undecided
+  54  15:48:05  experiment_scheduled        exp2: for H2
+  55  15:48:06  experiment_started          exp2: newcomer-a5db42dc6ce8, waited 0.001 s
+  56  15:48:06  intervention_applied        exp2: edited src/humanize/time.py
+  57  15:48:07  command_started             exp2: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+  58  15:48:07  command_finished            exp2: exp2-target: exit 0, 0.06 s
+  59  15:48:07  observation_recorded        exp2: Failing command: exit code 0
+  60  15:48:08  experiment_completed        exp2: target_passes, 2.172 s
+  61  15:48:08  hypothesis_status_updated   H2: proposed -> intervention_validated
+  62  15:48:08  model_requested             reply 6
+  63  15:48:15  model_replied               reply 6: finish, 7.3 s
+  64  15:48:15  diagnosis_claimed           accepted. The change that H2 calls for removed the original failure, as predicted. This is strong evidence, not proof of a unique root cause, and not a verified repair.
+  65  15:48:15  diagnosis_recorded          intervention_validated
+  66  15:48:15  repair_started              H2, exp2: its edits are the patch
+  67  15:48:15  repair_received             fix1: The _abs_timedelta function in src/humanize/time.py uses datetime arithmetic (now - (now + delta)) to compute an absolute timedelta. When delta is a very large negative number (like -800,000 days), the intermediate date (now + delta) falls outside Python's datetime range (year 1-9999), causing an OverflowError. The fix is to use timedelta's negation (-delta) instead of datetime arithmetic, since timedelta can represent much larger ranges than datetime.
+  68  15:48:16  patch_created               fix1: inv-20261225-104628-34e1ee-fix1.patch, 89da903adba5
+  69  15:48:16  policy_checked              fix1: fine
+  70  15:48:16  baseline_started            newcomer-bf9540bd0b17
+  71  15:48:17  command_started             baseline: python -m pip install -e '.[tests]'
+  72  15:48:27  command_finished            baseline: baseline-setup1: exit 0, 9.8 s
+  73  15:48:27  environment_recorded        baseline:
+  74  15:48:28  command_started             baseline: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+  75  15:48:28  command_finished            baseline: baseline-target: exit 1, 0.09 s
+  76  15:48:29  command_started             baseline: python -m pytest
+  77  15:48:34  command_finished            baseline: baseline-regression3: exit 0, 4.86 s
+  78  15:48:35  baseline_recorded
+  79  15:48:36  verification_started        fix1: newcomer-2eebb6b1e1e6
+  80  15:48:37  patch_applied               fix1: 89da903adba5
+  81  15:48:37  command_started             fix1: python -m pip install -e '.[tests]'
+  82  15:48:49  command_finished            fix1: fix1-setup1: exit 0, 12.17 s
+  83  15:48:50  environment_recorded        fix1:
+  84  15:48:50  clean_environment_prepared  fix1:
+  85  15:48:51  command_started             fix1: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+  86  15:48:51  command_finished            fix1: fix1-target: exit 0, 0.06 s
+  87  15:48:51  command_started             fix1: python -m pytest
+  88  15:48:55  command_finished            fix1: fix1-regression3: exit 0, 4.37 s
+  89  15:48:56  target_checked              fix1: passed. The failing command passes now.
+  90  15:48:56  regression_checked          fix1: passed. python -m pytest: All 744 tests that passed before still pass.
+  91  15:48:56  verification_finished       fix1: verified, 41.16 s
+  92  15:48:56  hypothesis_status_updated   H2: intervention_validated -> repair_verified
+  93  15:48:56  repair_ended                verified. The original failure is gone, and everything that passed before still passes.
+  94  15:48:56  finished                    reproduced
+
+Output of run1-target: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+
+    1| Traceback (most recent call last):
+    2|   File "<string>", line 1, in <module>
+    3|     import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'
+    4|                                             ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    5|   File "/work/repo/src/humanize/time.py", line 551, in precisedelta
+    6|     date, delta = _date_and_delta(value, precise=True)
+    7|                   ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+    8|   File "/work/repo/src/humanize/time.py", line 94, in _date_and_delta
+    9|     return date, _abs_timedelta(delta)
+   10|                  ~~~~~~~~~~~~~~^^^^^^^
+   11|   File "/work/repo/src/humanize/time.py", line 66, in _abs_timedelta
+   12|     return now - (now + delta)
+   13|                   ~~~~^~~~~~~
+   14| OverflowError: date value out of range
+
+Output of run2-target: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+
+    1| Traceback (most recent call last):
+    2|   File "<string>", line 1, in <module>
+    3|     import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'
+    4|                                             ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    5|   File "/work/repo/src/humanize/time.py", line 551, in precisedelta
+    6|     date, delta = _date_and_delta(value, precise=True)
+    7|                   ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+    8|   File "/work/repo/src/humanize/time.py", line 94, in _date_and_delta
+    9|     return date, _abs_timedelta(delta)
+   10|                  ~~~~~~~~~~~~~~^^^^^^^
+   11|   File "/work/repo/src/humanize/time.py", line 66, in _abs_timedelta
+   12|     return now - (now + delta)
+   13|                   ~~~~^~~~~~~
+   14| OverflowError: date value out of range
+
+Output of exp1-target: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+
+    1| Traceback (most recent call last):
+    2|   File "<string>", line 1, in <module>
+    3|     import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'
+    4|                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    5| AssertionError
+
+Output of exp2-target: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+
+    1| 
+
+Output of fix1-regression3: python -m pytest
+
+   15| ssssssssssssssssssssssssssssssssssssssssssss......ssssssssssssssssssssss [ 24%]
+   16| sssssssssssssss                                                          [ 26%]
+   17| tests/test_lists.py ..............                                       [ 27%]
+   18| tests/test_number.py ................................................... [ 33%]
+   19| ........................................................................ [ 41%]
+   20| ........................................................................ [ 50%]
+   21| ..............................................                           [ 55%]
+   22| tests/test_time.py ..................................................... [ 61%]
+   23| ........................................................................ [ 69%]
+   24| ........................................................................ [ 77%]
+   25| ........................................................................ [ 85%]
+   26| ........................................................................ [ 94%]
+   27| ...................................................                      [100%]
+   28| 
+   29| ----------------- generated xml file: /run/newcomer-tests.xml ------------------
+   30| 
+   31| -------------------------------------------------------------------------------------------- benchmark: 15 tests --------------------------------------------------------------------------------------------
+   32| Name (time in ns)            Min                     Max                  Mean                StdDev                Median                IQR            Outliers  OPS (Kops/s)            Rounds  Iterations
+   33| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+   34| test_natural_list       165.9937 (1.0)      120,917.0005 (17.27)      266.0271 (1.34)       460.4781 (6.88)       250.0019 (1.31)      0.0146 (1.0)    1505;44519    3,759.0149 (0.74)     149054           1
+   35| test_clamp              184.2692 (1.11)      27,963.1540 (3.99)       198.0049 (1.0)        120.7583 (1.80)       190.7308 (1.0)       7.9996 (549.73) 1223;14411    5,050.3813 (1.0)      193536          26
+   36| test_apnumber           290.9946 (1.75)       9,209.0049 (1.32)       390.9251 (1.97)        66.9185 (1.0)        375.0029 (1.97)     40.9927 (>1000.0) 9348;4743    2,558.0349 (0.51)     193574           1
+   37| test_ordinal            374.9883 (2.26)      16,291.9896 (2.33)       490.5533 (2.48)       248.9348 (3.72)       458.9965 (2.41)     41.9823 (>1000.0) 1435;2169    2,038.5145 (0.40)     107147           1
+   38| test_scientific         457.9924 (2.76)     625,874.9927 (89.41)      572.6625 (2.89)     1,978.4437 (29.56)      542.0006 (2.84)     41.9823 (>1000.0)  311;2677    1,746.2293 (0.35)     126327           1
+   39| test_intcomma           540.9966 (3.26)       7,000.0096 (1.0)        642.3282 (3.24)       130.5652 (1.95)       625.0048 (3.28)     41.0073 (>1000.0)   596;729    1,556.8364 (0.31)     100422           1
+   40| test_metric             540.9966 (3.26)       8,500.0065 (1.21)       651.0291 (3.29)       221.6340 (3.31)       625.0048 (3.28)     41.0073 (>1000.0)   341;489    1,536.0297 (0.30)      32259           1
+   41| test_naturaldelta       707.9943 (4.27)      12,083.9977 (1.73)       916.1571 (4.63)       612.3943 (9.15)       832.9953 (4.37)     41.9968 (>1000.0) 2378;5125    1,091.5159 (0.22)      86327           1
+   42| test_naturalday         749.9912 (4.52)      90,874.9935 (12.98)      887.1405 (4.48)       579.1528 (8.65)       833.0098 (4.37)     41.9968 (>1000.0) 1925;9156    1,127.2172 (0.22)     164393           1
+   43| test_naturalsize        790.9985 (4.77)      40,624.9892 (5.80)       970.0903 (4.90)       498.2879 (7.45)       875.0067 (4.59)     42.0114 (>1000.0) 2080;5374    1,030.8319 (0.20)      74533           1
+   44| test_intword            999.9931 (6.02)     123,959.0056 (17.71)    1,138.1832 (5.75)       644.8671 (9.64)     1,124.9940 (5.90)     41.0073 (>1000.0)   335;913      878.5932 (0.17)      43400           1
+   45| test_fractional       1,041.0004 (6.27)      40,040.9917 (5.72)     1,179.2485 (5.96)       432.9078 (6.47)     1,124.9940 (5.90)     41.0073 (>1000.0)  623;2232      847.9977 (0.17)      25478           1
+   46| test_naturaldate      1,665.9906 (10.04)    724,708.9961 (103.53)   2,060.2417 (10.41)    4,185.2088 (62.54)    1,874.9997 (9.83)     83.9937 (>1000.0)  571;5534      485.3800 (0.10)      45977           1
+   47| test_naturaltime      1,832.9883 (11.04)     15,541.9984 (2.22)     1,977.9766 (9.99)       272.0947 (4.07)     1,958.0038 (10.27)    82.9750 (>1000.0)  968;1095      505.5671 (0.10)      68767           1
+   48| test_precisedelta     6,000.0020 (36.15)     88,000.0007 (12.57)    6,364.4017 (32.14)    1,146.7815 (17.14)    6,249.9894 (32.77)    84.0082 (>1000.0)  549;2064      157.1240 (0.03)      21583           1
+   49| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+   50| 
+   51| Legend:
+   52|   Outliers: 1 Standard Deviation from Mean; 1.5 IQR (InterQuartile Range) from 1st Quartile and 3rd Quartile.
+   53|   OPS: Operations Per Second, computed as 1 / Mean
+   54| ======================= 744 passed, 134 skipped in 3.87s =======================

@@ -196,7 +196,7 @@ def test_what_worked_in_an_experiment_must_also_work_from_scratch(tmp_path: Path
     assert no_such_version.verdict == "rejected" and "fails with the patch" in no_such_version.reason
     assert right.verdict == "verified_without_regression_tests" and case.code == 3
     assert right.environment_differences == ("six: none -> 1.17.0",)
-    assert statuses(found) == ["repair_verified"]
+    assert statuses(found) == ["target_resolved"], "no test showed that the rest still works"
 
 
 def test_exit_code_0_does_not_outweigh_the_error_in_the_output(tmp_path: Path) -> None:

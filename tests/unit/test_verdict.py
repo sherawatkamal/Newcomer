@@ -12,7 +12,13 @@ from newcomer.investigate.schemas import (
     SuiteRun,
 )
 from newcomer.investigate.suites import read_suite
-from newcomer.investigate.verdict import check_setup, check_target, compare_environments, decide
+from newcomer.investigate.verdict import (
+    check_acceptance,
+    check_setup,
+    check_target,
+    compare_environments,
+    decide,
+)
 
 CRASH = (
     'Traceback (most recent call last):\n  File "/work/repo/app.py", line 3, in <module>\nValueError: no rate'
@@ -172,3 +178,33 @@ def test_the_verdict(checks: list[tuple[str, str]], verdict: str) -> None:
 def test_a_regression_command_that_could_not_be_used_prevents_full_verification() -> None:
     checks = [check("target", "passed"), check("regression", "passed")]
     assert decide(checks, baseline("it took too long"))[0] == "verified_without_regression_tests"
+
+
+def one_run(exit_code: int | None, output: str = "", problem: str = "") -> SuiteRun:
+    return read_suite(execution(exit_code, "check"), output, None, problem)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "result"),
+    [
+        (one_run(1), one_run(0), "passed"),
+        (one_run(0), one_run(0), "passed"),
+        (one_run(1), one_run(1), "failed"),  # that it failed before is no excuse
+        (one_run(0), one_run(1), "failed"),
+        (one_run(1), one_run(127), "unclear"),
+        (one_run(1), one_run(None, problem="it took too long"), "unclear"),
+        (one_run(1), one_run(0, node(passed=0, failed=0)), "unclear"),
+        (one_run(1), one_run(0, node(passed=1, failed=1)), "failed"),
+    ],
+)
+def test_a_check_of_the_behavior_must_pass(before: SuiteRun, after: SuiteRun, result: str) -> None:
+    check = check_acceptance(before, after)
+    assert (check.name, check.result) == ("acceptance", result)
+
+
+def test_checks_of_the_behavior_are_no_regression_tests() -> None:
+    passed = [("target", "passed"), ("acceptance", "passed")]
+    verdict, reason = decide([check(*one) for one in passed], baseline())
+    assert verdict == "verified_without_regression_tests"
+    assert "your check of the behavior passed" in reason
+    assert decide([check(*passed[0]), check("acceptance", "failed")], baseline())[0] == "rejected"

@@ -55,6 +55,7 @@ class Request:
     setup: tuple[str, ...] | None = None
     expected_error: str = ""
     regression: tuple[str, ...] | None = None
+    acceptance: tuple[str, ...] = ()
     folder: str = "."
     timeout_seconds: float = 300
 
@@ -74,6 +75,7 @@ def freeze_contract(request: Request, profile: RepoProfile) -> tuple[Reproductio
         command=request.command,
         expected_error=request.expected_error,
         regression=regression,
+        acceptance=request.acceptance,
         folder=request.folder,
         timeout_seconds=request.timeout_seconds,
     )
@@ -82,6 +84,7 @@ def freeze_contract(request: Request, profile: RepoProfile) -> tuple[Reproductio
         "setup": request.setup is not None,
         "expected_error": bool(request.expected_error),
         "regression": request.regression is not None,
+        "acceptance": bool(request.acceptance),
     }
     return contract, tuple(name for name, by_user in given.items() if by_user)
 

@@ -30,6 +30,8 @@ EXPERIMENTS
   never run it yourself, and you cannot change it. This is the strongest evidence.
 - observe runs one command that only looks, such as printing a file or a version.
   It must not change the project. It can support a hypothesis, but never prove it.
+  It sees the original project, or the project with an earlier change if you give builds_on.
+  Looking has a small limit of its own. Do not look for what the output already shows.
 - Test the cause you named. Change one thing at a time, and make the smallest
   change that would remove the cause. Hiding the failure proves nothing: do not
   delete the code that fails, and do not catch or ignore the error.
@@ -69,6 +71,7 @@ INSPECT = [
             "properties": {
                 "path": {"type": "string", "description": "Relative to the root of the project."},
                 "first_line": {"type": "integer", "description": "Where to start. 1 is the beginning."},
+                "last_line": {"type": "integer", "description": "Optional. Where to stop."},
             },
             "required": ["path"],
         },
@@ -80,7 +83,8 @@ INSPECT = [
     ),
     ToolSpec(
         "read_output",
-        'Shows part of the saved output of an earlier command, such as "run1-target" or "exp1-target".',
+        'Shows part of the saved output of an earlier command, such as "run1-target", or of an experiment, '
+        'such as "exp1".',
         {
             "type": "object",
             "properties": {
@@ -211,6 +215,11 @@ EXPERIMENTS = [
                 "expect_contains": {"type": "string", "description": "Text that the output must contain."},
                 "expect_lacks": {"type": "string", "description": "Text that the output must not contain."},
                 "expect_exit_code": {"type": "integer"},
+                "builds_on": {
+                    "type": "string",
+                    "description": 'Optional. Id of an experiment made with test_change, such as "exp1": its '
+                    "changes are made first, so that you see what they do.",
+                },
             },
             "required": ["hypothesis_id", "command"],
         },

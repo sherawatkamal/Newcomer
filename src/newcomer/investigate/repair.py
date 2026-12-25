@@ -6,6 +6,7 @@ way, and what it found goes back to the model, for a few attempts.
 """
 
 import asyncio
+import contextlib
 import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -30,7 +31,7 @@ from newcomer.investigate.schemas import (
     reasons,
 )
 from newcomer.investigate.store import read_investigation
-from newcomer.investigate.tool_loop import MAX_SHOWN, Refused, Stopped, ToolLoop, Usage
+from newcomer.investigate.tool_loop import MAX_SHOWN, Refused, Stopped, ToolLoop, Usage, text_of
 from newcomer.investigate.verdict import compare_environments
 from newcomer.investigate.verify import Verifier, open_verifier
 from newcomer.models.types import ContextFullError, ModelError, Provider
@@ -38,6 +39,7 @@ from newcomer.sandbox.types import SandboxLimits
 
 ACCEPTED = ("verified", "verified_without_regression_tests")
 MAX_FILES_SHOWN = 4
+LINES_BEFORE = 40
 
 
 @dataclass(frozen=True)
@@ -138,8 +140,9 @@ async def repair(
             if not _settled(attempts, verifier, budget):
                 await _Repairer(
                     provider=provider, baseline=baseline, run=run, recorder=recorder, usage=usage, log=log,
-                    max_turns=budget.max_turns, handoff=handoff, verifier=verifier, attempts=attempts,
-                    budget=budget, found=found,
+                    max_turns=budget.max_turns, max_tokens=budget.max_tokens,
+                    max_tool_calls=budget.max_tool_calls, handoff=handoff, verifier=verifier,
+                    attempts=attempts, budget=budget, found=found,
                 ).converse()  # fmt: skip
     except asyncio.CancelledError:
         end("cancelled", "It was stopped before it finished.")
@@ -251,12 +254,21 @@ class _Repairer(ToolLoop):
             f"Setup: {'; '.join(contract.setup) or 'none'}",
             f"Failing command, which must pass: {contract.command}",
             f"Must still work as before: {'; '.join(contract.regression) or 'nothing else'}",
+            *self._about_the_checks(),
             *self._about_the_project(),
             *self._files_that_matter(),
         ]
         for result in self.attempts:
             parts += ["", *self._what_happened(result)]
         return "\n".join([*parts, "", self._attempts_left()])
+
+    def _about_the_checks(self) -> list[str]:
+        """That they exist, but not what they are: a patch must not be written to fit them."""
+        if not (count := len(self.baseline.contract.acceptance)):
+            return []
+        return [
+            f"The user's own checks of the behavior: {count}. You see one only if a repair of yours fails it."
+        ]
 
     def _what_worked(self) -> list[str]:
         worked = self.handoff.worked
@@ -297,14 +309,20 @@ class _Repairer(ToolLoop):
     def _files_that_matter(self) -> list[str]:
         """Where the change was made. The place of the failure and the dependencies are shown already."""
         worked = _changes(self.handoff.worked) if self.handoff.worked else ()
-        paths = [change.path for change in worked if isinstance(change, Edit)]
-        paths += [f.location.path for f in self.baseline.original.failures if f.location]
+        places: dict[str, int] = {}
+        for change in worked:
+            if isinstance(change, Edit):
+                before, _, _ = text_of(self.baseline.repo, change.path).partition(change.old)
+                places.setdefault(change.path, before.count("\n") + 1)
+        for failure in self.baseline.original.failures:
+            if failure.location:
+                places.setdefault(failure.location.path, failure.location.line)
         parts: list[str] = []
-        for path in list(dict.fromkeys(paths))[:MAX_FILES_SHOWN]:
-            try:
-                parts += ["", self._read_file({"path": path})[0]]
-            except Refused:
-                continue
+        for path, line in list(places.items())[:MAX_FILES_SHOWN]:
+            # From the start if the place is near it, and otherwise from a little before the place.
+            first = 1 if line <= LINES_BEFORE * 2 else line - LINES_BEFORE
+            with contextlib.suppress(Refused):
+                parts += ["", self._read_file({"path": path, "first_line": first})[0]]
         return parts
 
     def _what_happened(self, result: VerificationResult) -> list[str]:

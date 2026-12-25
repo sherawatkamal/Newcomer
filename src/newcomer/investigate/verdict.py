@@ -160,6 +160,34 @@ def check_regression(suite: SuiteComparison) -> Check:
     )
 
 
+def check_acceptance(before: SuiteRun, after: SuiteRun) -> Check:
+    """Must succeed with the patch, whatever it did before. That it couldn't pass before, because of the
+    failure, is no excuse: this is what tells a repair from one that only stops the error."""
+
+    def check(result: str, detail: str) -> Check:
+        return Check.model_validate(
+            {
+                "name": "acceptance",
+                "result": result,
+                "detail": f"{after.command}: {detail}",
+                "execution_id": after.execution_id,
+            }
+        )
+
+    if after.problem:
+        return check("unclear", f"With the patch, {after.problem}.")
+    if after.exit_code in (126, 127):
+        return check("unclear", "The check itself could not be started.")
+    failing = after.counts.failed + after.counts.could_not_run
+    if after.exit_code != 0 or failing:
+        how = f"{failing} of its tests fail" if failing else f"it ends with exit code {after.exit_code}"
+        was = "It passed before" if before.exit_code == 0 else "It failed before too"
+        return check("failed", f"The behavior you asked for is not there: {how}. {was}.")
+    if after.level != "exit_code" and not after.counts.passed:
+        return check("unclear", "It ends with exit code 0, but no test ran.")
+    return check("passed", "It passes." if before.exit_code == 0 else "It passes now, and failed before.")
+
+
 def decide(checks: Sequence[Check], baseline: RegressionBaseline) -> tuple[Verdict, str]:
     """The first rule that fits decides. No exit code gets a say of its own here."""
     # In an environment that differs for unknown reasons, neither success nor failure means much.
@@ -173,6 +201,9 @@ def decide(checks: Sequence[Check], baseline: RegressionBaseline) -> tuple[Verdi
     if not any(check.name == "target" and check.result == "passed" for check in checks):
         return "inconclusive", "The failing command was not checked."
     gone = "The original failure is gone"
+    accepted = sum(check.name == "acceptance" for check in checks)
+    if accepted:
+        gone += f", your {'check' if accepted == 1 else f'{accepted} checks'} of the behavior passed"
     unusable = [suite for suite in baseline.regression if suite.problem]
     if unusable:
         return "verified_without_regression_tests", (

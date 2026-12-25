@@ -86,3 +86,10 @@ model, not with the real one.
 
 **A real repository:** one historical bug of `humanize`, chosen and written down before the run. It
 failed: see `evaluations/stage5-repair/real-case.md`.
+
+# Five failures of public projects (stage 5.1)
+
+The first runs on projects that nobody tuned the tool for: one run each, everything fixed beforehand.
+**5 of 5 failures were reproduced, 4 diagnoses were confirmed by a change, and 3 of the 4 accepted patches
+were right. None could be verified with regression evidence.** The cases, patches, reasons and
+limits are in [evaluations/stage51-real/results.md](evaluations/stage51-real/results.md).

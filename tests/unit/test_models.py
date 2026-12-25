@@ -178,3 +178,27 @@ def test_the_seed_is_sent_with_every_request_and_recorded(seed: int) -> None:
 
     assert asyncio.run(talk()) == {"model": "m", "context_tokens": 32768, "seed": seed, "local": True}
     assert [body["seed"] for body in bodies] == [seed, seed]
+
+
+def test_a_limit_for_the_history_shortens_earlier() -> None:
+    sent = []
+
+    def handle(body: dict[str, Any]) -> httpx2.Response:
+        sent.append(body)
+        calls = [{"id": f"call{len(sent)}", "function": {"name": "tool", "arguments": "{}"}}]
+        return answer(size(body), tool_calls=calls)
+
+    async def talk() -> list[Turn]:
+        conversation = provider(handle, context=32768).start("RULES", [TOOL], history_tokens=3000)
+        turns = [await conversation.send("hi")]
+        for number in range(1, 9):
+            turns.append(
+                await conversation.send([ToolReply(f"call{number}", "x" * 1500, f"SUMMARY{number}")])
+            )
+        return turns
+
+    turns = asyncio.run(talk())
+    forgotten = [name for turn in turns for name in turn.forgotten]
+    assert forgotten[:2] == ["call1", "call2"], "the oldest first"
+    assert not {"call6", "call7", "call8"} & set(forgotten), "the latest stay"
+    assert "SUMMARY1" in json.dumps(sent[-1]) and max(turn.input_tokens for turn in turns) < 4000

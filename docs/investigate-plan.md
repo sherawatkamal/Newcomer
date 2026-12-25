@@ -83,7 +83,8 @@ were printed. "Raw" means as saved: secrets and control codes are already remove
 | `supported` | An observation came out as predicted. |
 | `weakened` | A valid experiment came out against its prediction. That speaks against this change or this observation, not against every form of the hypothesis, so it can still be validated. (Until stage 4 this was called `refuted`.) |
 | `intervention_validated` | Changing the suspected cause removed the original failure. This is evidence, not proof of a unique root cause: another change might remove it too. |
-| `repair_verified` | A patch based on it met the reproduction contract in a new container. |
+| `target_resolved` | A patch based on it made the failing command pass in a new container, but nothing showed if the rest still works. |
+| `repair_verified` | A patch based on it met the reproduction contract in a new container, and what passed before still passes. |
 
 Only code changes a status. An invalid or broken experiment changes nothing.
 
@@ -170,16 +171,30 @@ A loop in `agent.py` around one conversation with the model. The prompt and tool
 
 1. The model gets the failure, its output, the code around it, the profile, the short lists of
    dependencies, the names of the files, and its limits. It asks for anything else.
+   Settings of linters and long lists of similar files are left out or folded.
 2. It answers with tool calls: `read_file`, `search_files`, `read_output`, `propose_hypotheses`,
    `abandon_hypothesis`, `test_change`, `observe`, `finish`.
-3. All experiments of one reply are one round and run at the same time, up to two at once.
+3. All experiments of one reply run at the same time, up to two at once. They are a round if at least
+   one of them changes something.
 4. It sees what our code decided about each, and goes on as it likes. There is no fixed order.
 
 - `builds_on` takes over the changes of an earlier experiment and adds more, for example after a
   `different_failure`. The new experiment still starts from the clean image, and its record lists
-  every change.
+  every change. With `observe` it shows what those changes do. Otherwise an observation sees the
+  original project, and its result says so. The observing command itself may not change any tracked file.
 - A missing `hypothesis_id` is filled in only if the call names exactly one hypothesis elsewhere: in
   a description, or through the experiments it cites. The model is told. Otherwise it is refused.
+- Looking and changing have separate limits: 6 rounds and 12 changes, 8 observations. After three
+  observations without a change in between, the next is refused until a change was tested. An
+  experiment that repeats an earlier one runs nothing and costs nothing. Its output can be read by its
+  own id or by that of the first.
+- For the whole conversation: 30 replies, 60 tool calls, 250000 tokens, 30 minutes. The report names the
+  limit that ended it.
+- After a `different_failure`, the model sees the new error with the changed code around it, and has to
+  choose: correct the change, or build on it.
+- Every request sends the whole conversation again. So a part of a file is 4000 characters, lines that
+  are still in the conversation are not sent twice (unless fewer than 40 are asked for), and from 12000 tokens on, old replies are replaced by
+  one line each. What was replaced can be asked for again.
 - No experiment before there are two hypotheses, so that something is compared.
 - A refused call says why. A call may be repeated once; after that it is refused. Four
   replies in a row without a usable call end the investigation, and so do three refused claims.
@@ -233,6 +248,12 @@ totals disagree. Otherwise by exit code only, and the report says so.
   if tests fail, the test is skipped or gone, or the output still contains the original error.
 - If the failing command runs tests, the ones in it that passed before count as well.
 
+**Checks of the behavior.** `--accept` commands are part of the frozen contract. Each must succeed with
+the patch, whatever it did before: a regression command that failed before counts for nothing, and
+with a program that crashes, that is all of them. No agent sees the commands before one of them has
+rejected a patch. A file that only such a command names is protected. They don't replace
+regression evidence, so they alone don't make a repair `verified`.
+
 **Environment.** System, runtimes, packages and shell variables are compared with the baseline.
 Differences are only accepted if the patch changes a list of dependencies or a runtime version.
 Otherwise the result is `inconclusive`.
@@ -280,7 +301,7 @@ and that a person should read the patch.
    edits) and `give_up`. It has no tool to run anything, and no field for a verdict.
 4. **Verification** of every candidate as described above: policy, patch, baseline, clean run.
 5. **Retry.** After a rejection, the model gets the failed checks, the broken tests and the output. At
-   most 3 candidates, 20 replies and 30 minutes. The same edits are not verified twice.
+   most 3 candidates, 20 replies, 40 tool calls, 250000 tokens and 30 minutes. The same edits are not verified twice.
 
 | Outcome | Exit code | Meaning |
 |---|---|---|

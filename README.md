@@ -121,8 +121,8 @@ get the likely cause, the experiments behind it, and what was ruled out.
 
 "A change confirms it" means that a change made the failure go away as predicted. It doesn't prove
 that this is the only cause, and the model's explanation can still be wrong, so read it
-critically. To limit the work, use `--max-rounds`, `--max-experiments` and `--max-minutes`. To
-choose another Ollama model, pass `--model`.
+critically. To limit the work, use `--max-rounds`, `--max-experiments`, `--max-observations`,
+`--max-tokens` and `--max-minutes`. To choose another Ollama model, pass `--model`.
 
 ### Let it write the repair too
 
@@ -134,8 +134,24 @@ described under "Verify a repair". If one is rejected, the model sees why and tr
 
 The report shows how far it got: reproduced, cause supported, cause confirmed by a change, repair
 proposed, failure gone, and what worked before still works. Only if all of that holds is it "Repair
-verified", with exit code 0. Without tests that passed before, the exit code is 3. If no
-repair is accepted, you still get the diagnosis, with exit code 1.
+verified", with exit code 0. Without tests that passed before, the exit code is 3, and **the patch
+may still be wrong**: your command passes, but the program may now do the wrong thing without an
+error. In our own evaluations, three of ten accepted patches were like that. If no repair is accepted,
+you still get the diagnosis, with exit code 1.
+
+### Say what the program should do
+
+`--accept` adds a check of the behavior you expect. It must succeed with the repair, also if it
+fails now. For example, for a cache that should keep values for 15 minutes:
+
+```sh
+uv run newcomer investigate path/to/repo --command "node src/main.js" --fix \
+  --accept "node -e 'require(\"assert\").equal(require(\"./config/default.json\").cacheSeconds, 900)'"
+```
+
+The check is fixed before the investigation starts. The model sees it only if it fails, together with
+its output, and a file that only this command names can't be changed by a repair. `--check` is something
+else: a command that must *still* work, so one that already fails counts for nothing.
 
 It can't add new files, and it can't rebuild a lockfile. The Python or Node version that the setup uses
 stays fixed, so it looks for a change to the code instead.
@@ -197,14 +213,14 @@ uv run newcomer investigate path/to/repo --command "npm test" --repairs repairs.
 
 Newcomer turns the edits into a Git patch and applies it to a fresh copy in a new container.
 There it installs everything again, runs your command and the project's tests, and compares each
-test with a run without the patch. `--check` adds a command that must keep working. Your own files
-are never changed: `git apply` the saved patch yourself.
+test with a run without the patch. `--check` adds a command that must keep working, and `--accept` one
+that must succeed whatever it did before. Your own files are never changed: `git apply` the saved patch yourself.
 
 | Verdict | Exit code | |
 |---|---|---|
 | `verified` | 0 | The failure is gone, and what passed before still passes |
-| `verified_without_regression_tests` | 3 | The failure is gone, but no test could show if something else broke |
-| `rejected` | 1 | It still fails, breaks something, or touches tests, their settings or CI files |
+| `verified_without_regression_tests` | 3 | The failure is gone, but no test could show if something else broke. Needs your review |
+| `rejected` | 1 | It still fails, breaks something, fails an `--accept` check, or touches tests, their settings or CI files |
 | `inconclusive` | 5 | Not enough evidence |
 | `error` | 2 | The check itself failed |
 

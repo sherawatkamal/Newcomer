@@ -52,7 +52,7 @@ EXIT_CODES: dict[Outcome, int] = {
 VERDICTS: dict[Verdict, tuple[str, int]] = {
     "verified": ("Repair verified", 0),
     "verified_without_regression_tests": (
-        "The failure is gone with this patch, but it is not fully verified",
+        "The failing command passes with this patch, but the patch may still be wrong: review it",
         3,
     ),
     "error": ("Verification failed to run", 2),
@@ -178,7 +178,7 @@ def render_terminal(
         hypothesis = state.hypothesis
         lines.append("")
         add(hypothesis.id, hypothesis.statement)
-        add("", f"-> {state.status.replace('_', ' ')}. {state.reason or 'No experiment has decided it.'}")
+        add("", f"-> {_status(investigation, state)}. {state.reason or 'No experiment has decided it.'}")
         if state.abandoned:
             add("", f"given up: {state.abandoned}")
         for tried in investigation.experiments:
@@ -250,6 +250,8 @@ def _stages(investigation: Investigation, width: int) -> Iterator[str]:
     resolved = ended.outcome in ("verified", "target_resolved")
     verified = ended.outcome == "verified"
     unknown = " (nothing that passed before could show it)" if resolved and not verified else ""
+    contract = investigation.contract
+    checks = len(contract.acceptance) if contract else 0
     supported = bool(diagnosis and diagnosis.outcome in ("intervention_validated", "evidence_supported"))
     for reached, what in (
         (True, f"Failure reproduced in {len(investigation.runs)} new containers"),
@@ -258,9 +260,26 @@ def _stages(investigation: Investigation, width: int) -> Iterator[str]:
         (bool(proposed), f"Repairs proposed: {proposed}"),
         (resolved, "Failure gone in another new container, with the saved patch"),
         (verified, f"What worked before still works{unknown}"),
+        (
+            bool(resolved and checks),
+            f"Your checks of the behavior pass: {checks}"
+            if checks
+            else "No checks of the behavior (--accept)",
+        ),
     ):
         mark = f"  [{'x' if reached else ' '}] "
         yield from textwrap.wrap(what, max(40, width - 1), initial_indent=mark, subsequent_indent=" " * 6)
+
+
+def _status(investigation: Investigation, state: HypothesisState) -> str:
+    """Investigations saved before target_resolved existed call that repair_verified too."""
+    verified = any(
+        one.result and one.result.verdict == "verified"
+        for one in investigation.repairs
+        if one.candidate.proposal.hypothesis_id == state.hypothesis.id
+    )
+    status = "target_resolved" if state.status == "repair_verified" and not verified else state.status
+    return status.replace("_", " ")
 
 
 def _was_validated(investigation: Investigation, state: HypothesisState) -> bool:
@@ -283,11 +302,29 @@ def _patch_text(investigation: Investigation, patches: Path | None) -> list[str]
     more = [f"[... {len(shown) - MAX_PATCH_LINES} more lines]"] if len(shown) > MAX_PATCH_LINES else []
     text = [f"    {line}".rstrip() for line in [*shown[:MAX_PATCH_LINES], *more]]
     use = f"  Your files were not changed. After reading it: git apply {shlex.quote(str(file))}"
-    return ["", "  The patch:", "", *text, "", use]
+    warning = textwrap.wrap(_review(investigation), 74, initial_indent="  ", subsequent_indent="  ")
+    return ["", *warning, "", "  The patch:", "", *text, "", use]
+
+
+def _review(investigation: Investigation) -> str:
+    """What the checks can't say about an accepted patch. Seen before the patch, not after it."""
+    ended, contract = investigation.repair_outcome, investigation.contract
+    checks = bool(contract and contract.acceptance)
+    more = "" if checks else " To have the behavior that you expect checked as well, use --accept."
+    if ended and ended.outcome == "target_resolved":
+        return (
+            "NEEDS YOUR REVIEW. The failing command passes, but nothing showed that the rest still works. "
+            f"The patch may make the program do the wrong thing without an error.{more}"
+        )
+    return f"Please review it: tests can miss a mistake.{more}"
 
 
 def _usage(usage: AgentUsage) -> str:
     rounds = f"{usage.rounds} rounds, " if usage.rounds else ""
+    if usage.interventions or usage.observations:
+        rounds = (
+            f"{usage.interventions} changes in {usage.rounds} rounds, {usage.observations} observations, "
+        )
     return (
         f"{usage.model.get('model', 'unknown model')}: {usage.turns} replies, {rounds}"
         f"{usage.refused_calls} refused calls, {usage.input_tokens} tokens read and {usage.output_tokens} "
@@ -308,7 +345,9 @@ def _repair(state: RepairState, patches: Path | None) -> Iterator[tuple[str, str
     yield "", f"-> {result.verdict.replace('_', ' ')}. {result.reason}"
     marks = {"passed": "ok", "failed": "FAILED", "unclear": "unclear", "unavailable": "none"}
     for check in result.checks:
-        label = {"environment": "versions", "regression": "tests"}.get(check.name, check.name)
+        label = {"environment": "versions", "regression": "tests", "acceptance": "behavior"}.get(
+            check.name, check.name
+        )
         yield f"  {label}", f"{marks[check.result]}. {check.detail}"
     for suite in result.suites:
         yield "Before/now", f"{suite.command}: {_counts(suite.before)} -> {_counts(suite.after)}"
@@ -331,7 +370,8 @@ def _counts(suite: SuiteRun) -> str:
 def _experiment(state: ExperimentState) -> str:
     proposal, result = state.experiment.proposal, state.result
     if isinstance(proposal.action, Observe):
-        what = f"look: {proposal.action.command}"
+        after = f" with the changes of {proposal.builds_on}" if proposal.builds_on else ""
+        what = f"look{after}: {proposal.action.command}"
     else:
         what = "; ".join(describe_change(change) for change in proposal.action.changes)
         if proposal.builds_on:
@@ -371,7 +411,9 @@ def _describe(event: Event) -> str:
             return f"{run}{file}, {str(sha256)[:12]}"
         case "patch_applied", {"sha256": sha256}:
             return f"{run}{str(sha256)[:12]}"
-        case "target_checked" | "regression_checked", {"check": {"result": result, "detail": detail}}:
+        case "target_checked" | "regression_checked" | "acceptance_checked", {
+            "check": {"result": result, "detail": detail}
+        }:
             return f"{run}{result}. {detail}"
         case "verification_finished", {"result": {"verdict": verdict, "seconds": seconds}}:
             return f"{run}{verdict}, {seconds} s"

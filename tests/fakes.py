@@ -53,7 +53,9 @@ class FakeProvider:
         self.received: list[str] = []
         self.system = ""
 
-    def start(self, system: str, tools: Sequence[ToolSpec]) -> "FakeProvider":
+    def start(
+        self, system: str, tools: Sequence[ToolSpec], *, history_tokens: int | None = None
+    ) -> "FakeProvider":
         self.system = system
         return self
 

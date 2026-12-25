@@ -55,7 +55,8 @@ the other was `inconclusive`. Steps 5 and 6 are paused in favor of `investigate`
 
 Stages 0 to 8 are in the plan. Stages 0 (foundations), 1 (reproduce), 2 (experiments) and
 3 (verify) are done, and call no model. Stage 4 (the Diagnostic Agent) is done. Stage 5 (the Repairer)
-is done, but not release-ready: two of six accepted patches were wrong.
+is done. Stage 5.1 (reliability) is built and waits for review: on five public projects, 3 of 4
+accepted patches were right and none was `verified` (`docs/evaluations/stage51-real/results.md`).
 
 - `newcomer investigate <path> --command "..."` runs the contract in two new containers.
   `--show ID` shows a saved investigation, and `--json` all of it.
@@ -81,6 +82,16 @@ is done, but not release-ready: two of six accepted patches were wrong.
   both in the same way. `tool_loop.py` holds what both agents share.
 - Both agents' prompts are the same for every project, and `RepairOutcome` never says `verified`
   without regression evidence (`target_resolved`).
+- Observations and changes have separate limits (`max_observations`, `max_rounds`). The loop also has
+  limits for tokens and tool calls. `HISTORY_TOKENS` in `tool_loop.py` bounds the conversation for these
+  agents only; README mode shortens as before.
+- `--accept` commands are checks of the behavior: in the frozen contract, must pass with a patch whatever
+  they did before, shown to an agent only after one rejected a patch. A file that only they name is protected.
+- An observation with `builds_on` sees those changes. Without it, it sees the original project.
+- Known gaps: Mocha's tests can't be read one by one (`suites.py`), and the agent can spend all its tokens
+  reading a file in small steps.
+- `tests/live/real.py` runs the cases of `docs/evaluations/stage51-real/cases.json` and grades them later with
+  `grading.json`, which no agent may see.
 - `tests/live/investigate.py` evaluates the agent on the broken repos, with `--fix` the repair too. Its rubric is written before the
   runs, and results are never replaced.
 - In a container of the base image, `docker diff` lists every repo file as added. Compare

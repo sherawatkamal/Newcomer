@@ -137,6 +137,31 @@ def new_id() -> str:
     return f"inv-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
 
 
+def output_names(store: EventStore, investigation_id: str) -> list[str]:
+    """The ids of all saved outputs, in the order in which their commands ended."""
+    finished = [e.data["execution"] for e in store.events(investigation_id) if e.type == "command_finished"]
+    return [str(execution["id"]) for execution in finished if isinstance(execution, dict)]
+
+
+def find_output(store: EventStore, investigation_id: str, asked: str) -> str:
+    """The id of the output that is meant. An experiment that shares the run of another has no output
+    of its own, so its id stands for that of the run. An id without a command means the last one, which
+    is the one that decided. Returns what was asked for if nothing fits."""
+    names = output_names(store, investigation_id)
+    if asked in names:
+        return asked
+    owner, _, command = asked.partition("-")
+    for event in store.events(investigation_id):
+        if event.type == "experiment_completed":
+            result = event.data["result"]
+            if isinstance(result, dict) and result["experiment_id"] == owner and result["duplicate_of"]:
+                owner = str(result["duplicate_of"])
+    if f"{owner}-{command}" in names:
+        return f"{owner}-{command}"
+    of_owner = [name for name in names if name.startswith(f"{owner}-")]
+    return of_owner[-1] if of_owner else asked
+
+
 def read_investigation(store: EventStore, investigation_id: str) -> Investigation:
     """Replays the events. Works the same for one that finished and one that was killed."""
     events = store.events(investigation_id)

@@ -5,6 +5,7 @@ experiment showed: the laboratory does, and judge_claim() decides what may be co
 """
 
 import asyncio
+import contextlib
 import re
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
@@ -34,16 +35,20 @@ from newcomer.investigate.schemas import (
     ExperimentResult,
     Hypothesis,
     Intervene,
+    Observe,
     Proposal,
     Run,
     reasons,
 )
-from newcomer.investigate.tool_loop import Refused, Stopped, ToolLoop, Usage
+from newcomer.investigate.tool_loop import MAX_LINE, Refused, Stopped, ToolLoop, Usage, around, text_of
 from newcomer.models.types import ContextFullError, ModelError, Provider, ToolCall, ToolReply
 from newcomer.sandbox.slots import DEFAULT_SLOTS, open_slots
 from newcomer.sandbox.types import SandboxLimits
 
 MAX_REJECTED_CLAIMS = 3
+MAX_LOOKS = 3
+"""Observations that run one after the other without a change in between. Looking feels like progress,
+but only a change can show a cause."""
 MIN_HYPOTHESES = 2
 """With only one explanation, nothing is compared, and the first idea tends to win."""
 
@@ -100,7 +105,8 @@ async def diagnose(
             )
             agent = _Agent(
                 provider=provider, baseline=baseline, run=run, recorder=recorder, usage=usage, log=log,
-                max_turns=agent_budget.max_turns, laboratory=laboratory, budget=agent_budget,
+                max_turns=agent_budget.max_turns, max_tokens=agent_budget.max_tokens,
+                max_tool_calls=agent_budget.max_tool_calls, laboratory=laboratory, budget=agent_budget,
                 deadline=deadline,
             )  # fmt: skip
             await agent.converse()
@@ -143,15 +149,17 @@ class _Agent(ToolLoop):
     news: list[str] = field(default_factory=list)
     """Hypotheses proposed or abandoned since the last round."""
     last_round: list[str] = field(default_factory=list)
+    looks: int = 0
+    """Observations that ran since the last change."""
     accepted: tuple[DiagnosisOutcome, str, DiagnosisClaim] | None = None
     rejected_claims: int = 0
 
     def used_up(self) -> str:
-        """Which limit leaves no more experiments, or nothing."""
+        """Which limit leaves no more changes to try, or nothing."""
         if self.usage.rounds >= self.budget.max_rounds:
-            return f"All {self.budget.max_rounds} rounds of experiments were used."
-        if self.laboratory.experiments_left <= 0:
-            return "All experiments of the budget were used."
+            return f"All {self.budget.max_rounds} rounds of changes were used."
+        if self.laboratory.left("intervene") <= 0:
+            return f"All {self.laboratory.budget.max_experiments} changes of the budget were tried."
         return ""
 
     # --- Tool calls ---
@@ -280,12 +288,29 @@ class _Agent(ToolLoop):
         if proposal.action.kind == "intervene":
             self._check_edits([change for change in proposal.action.changes if isinstance(change, Edit)])
         # What ran before runs only once, so it costs no round and no experiment.
-        if not self.laboratory.runs_nothing_new(proposal):
-            if used_up := self.used_up():
-                raise Refused(f"{used_up} Call finish now.")
-            new = {duplicate_key(one) for one in round_ if not self.laboratory.runs_nothing_new(one)}
-            if duplicate_key(proposal) not in new and self.laboratory.experiments_left <= len(new):
-                raise Refused("All experiments of the budget were used. Call finish now.")
+        kind = proposal.action.kind
+        new = {
+            duplicate_key(one)
+            for one in round_
+            if one.action.kind == kind and not self.laboratory.runs_nothing_new(one)
+        }
+        if self.laboratory.runs_nothing_new(proposal) or duplicate_key(proposal) in new:
+            return proposal
+        if used_up := self.used_up():
+            raise Refused(f"{used_up} Call finish now.")
+        if kind == "intervene" and self.laboratory.left(kind) <= len(new):
+            raise Refused("There are not that many changes left in the budget. Test the others first.")
+        if kind == "observe":
+            if self.laboratory.left(kind) <= len(new):
+                most = self.laboratory.budget.max_observations
+                raise Refused(
+                    f"All {most} observations of the budget were used. You can still use test_change."
+                )
+            if self.looks + len(new) >= MAX_LOOKS:
+                raise Refused(
+                    f"You looked {MAX_LOOKS} times without testing a change. Use what you know: remove the "
+                    "cause that you suspect with test_change. After that you can look again."
+                )
         return proposal
 
     def _changes_of(self, name: str) -> tuple[Change, ...]:
@@ -296,7 +321,13 @@ class _Agent(ToolLoop):
         raise Refused(f"builds_on must name an earlier experiment made with test_change, not {name!r}.")
 
     async def _experiment(self, proposals: Mapping[int, Proposal]) -> list[tuple[int, str, str]]:
-        new = any(not self.laboratory.runs_nothing_new(proposal) for proposal in proposals.values())
+        runs = {duplicate_key(p): p for p in proposals.values() if not self.laboratory.runs_nothing_new(p)}
+        changes = sum(one.action.kind == "intervene" for one in runs.values())
+        self.usage.interventions += changes
+        self.usage.observations += len(runs) - changes
+        self.usage.repeated += len(proposals) - len(runs)
+        self.looks = 0 if changes else self.looks + len(runs)
+        new = changes > 0
         self.usage.rounds += new
         if new and self.usage.rounds > 1:
             # Only what can be seen: what came before, and what the agent did about it.
@@ -309,59 +340,105 @@ class _Agent(ToolLoop):
             )
         if new:
             self.news = []
-        self.log(f"Agent: round {self.usage.rounds}, {len(proposals)} experiments")
+        self.log(f"Agent: {changes} changes and {len(runs) - changes} observations to run")
         results = await self.laboratory.run_round(list(proposals.values()))
-        self.last_round = [f"{r.experiment_id}: {r.outcome}, prediction {r.prediction}" for r in results]
+        seen = [f"{r.experiment_id}: {r.outcome}, prediction {r.prediction}" for r in results]
+        self.last_round = seen if new else self.last_round + seen
         minutes = max(0, self.deadline - asyncio.get_running_loop().time()) / 60
         left = (
-            f"Left: {self.budget.max_rounds - self.usage.rounds} rounds, "
-            f"{self.laboratory.experiments_left} experiments, {minutes:.0f} minutes."
+            f"Left: {self.budget.max_rounds - self.usage.rounds} rounds of changes, "
+            f"{self.laboratory.left('observe')} observations, {minutes:.0f} minutes."
         )
         replies = []
-        for position, result in zip(proposals, results, strict=True):
+        for (position, proposal), result in zip(proposals.items(), results, strict=True):
             status = self.laboratory.statuses[result.hypothesis_id]
             summary = (
                 f"{result.experiment_id} for {result.hypothesis_id}: {result.outcome}, prediction "
                 f"{result.prediction}. {result.hypothesis_id} is now {status}."
             )
-            parts = [summary, result.reason, *self._advice(result), self._shown(result), left]
+            parts = [summary, result.reason, *self._advice(proposal, result), self._shown(result), left]
+            if result.outcome == "different_failure" and result.fingerprint:
+                failure = result.fingerprint.failures[0] if result.fingerprint.failures else None
+                summary += f" New error: {failure.error_type}: {failure.message[:200]}" if failure else ""
             replies.append((position, "\n".join(parts), summary))
         return replies
 
-    def _advice(self, result: ExperimentResult) -> list[str]:
+    def _advice(self, proposal: Proposal, result: ExperimentResult) -> list[str]:
         """What follows from the result, and is easily missed."""
-        name = result.duplicate_of or result.experiment_id
         if result.outcome == "different_failure" and result.fingerprint:
-            parts = [
-                "The original error no longer shows. It may be repaired, or your change may have broken "
-                "something before the program gets that far. This is the new error:"
-            ]
-            for failure in result.fingerprint.failures[:3]:
-                where = f" at {failure.location.path}:{failure.location.line}" if failure.location else ""
-                test = f"{failure.test}: " if failure.test else ""
-                parts.append(f"  {test}{failure.error_type}: {failure.raw_message[:500]}{where}")
-            parts.append(
-                f"If the change was right but not enough, call test_change with builds_on {name} and only "
-                "what is still missing."
-            )
-            return parts
+            return self._about_the_new_error(proposal, result)
         if result.prediction == "contradicted":
             return [
                 f"Only this prediction failed. If {result.hypothesis_id} can hold in another form, test that."
             ]
         return []
 
-    def _shown(self, result: ExperimentResult) -> str:
-        """The output of the last command that ran, which is the one that decided."""
+    def _about_the_new_error(self, proposal: Proposal, result: ExperimentResult) -> list[str]:
+        """Where it is, in the files as the change left them, and the two ways on from there."""
         name = result.duplicate_of or result.experiment_id
+        failures = result.fingerprint.failures if result.fingerprint else ()
+        changes = proposal.action.changes if isinstance(proposal.action, Intervene) else ()
+        edits = [change for change in changes if isinstance(change, Edit)]
+        parts = ["The original error no longer shows, but the command still fails. This is the new error:"]
+        for failure in failures[:3]:
+            where = f" at {failure.location.path}:{failure.location.line}" if failure.location else ""
+            test = f"{failure.test}: " if failure.test else ""
+            parts.append(f"  {test}{failure.error_type}: {failure.raw_message[:500]}{where}")
+        place = next((failure.location for failure in failures if failure.location), None)
+        if place:
+            with contextlib.suppress(Refused):
+                text = text_of(self.baseline.repo, place.path)
+                for edit in edits:
+                    if edit.path == place.path:
+                        text = text.replace(edit.old, edit.new, 1)
+                first, shown = around(text.split("\n"), place.line, 4, 3)
+                parts.append(f"{place.path} with your change, from line {first}:")
+                parts += [line[:MAX_LINE] for line in shown]
+        if any(failure.error_type.startswith("AssertionError") for failure in failures[:3]):
+            parts.append(
+                "A check fails now, so the program gets further than before, but its result is not the "
+                "expected one. If you can't see the value that it gives now, print it with observe and "
+                f"builds_on {name}. Then correct your change."
+            )
+        parts += [
+            "Decide which of these it is:",
+            "- Your change removes the cause but does it in the wrong way: test a corrected version of it, "
+            "without builds_on.",
+            f"- Your change is right, and something else is wrong too: use builds_on {name}, with only what "
+            "is still missing.",
+        ]
+        return parts
+
+    def _shown(self, result: ExperimentResult) -> str:
+        """The output of the last command that ran, which is the one that decided. Only as much of it as
+        says something new: the rest can be read with read_output."""
+        name = result.duplicate_of or result.experiment_id
+        if result.duplicate_of:
+            return f"Its output is that of {name}: read_output {name} shows it."
+        if result.outcome == "original_failure" and result.comparison and result.comparison.result == "same":
+            return f"The output shows the original failure again. read_output {name} shows it."
+        limit = {"target_passes": 600, "different_failure": 1500}.get(result.outcome, 2000)
         for event in reversed(self.recorder.store.events(self.recorder.id)):
             execution = event.data.get("execution")
             if event.type == "command_finished" and event.data.get("experiment") == name:
                 assert isinstance(execution, dict)
                 output = self.recorder.store.output(self.recorder.id, str(execution["id"])) or ""
                 heading = f"Output of {execution['id']} (exit code {execution['exit_code']}):"
-                return f"{heading}\n{self._shorten(output, str(execution['id']))}"
+                if result.fingerprint is None and result.outcome != "target_passes":
+                    heading = f"{self._what_was_seen(result)}{heading}"
+                return f"{heading}\n{self._shorten(output, str(execution['id']), limit)}"
         return "No command ran."
+
+    def _what_was_seen(self, result: ExperimentResult) -> str:
+        """An observation sees the original project, which is easily forgotten after a change."""
+        proposal = next(p for p, r in self.laboratory.results if r.experiment_id == result.experiment_id)
+        if not isinstance(proposal.action, Observe) or not self._changed_something():
+            return ""
+        if proposal.builds_on:
+            return f"With the changes of {proposal.builds_on}. "
+        return (
+            "This is the original project, without any of your changes. To see it with them, use builds_on. "
+        )
 
     # --- The end ---
 
@@ -407,16 +484,14 @@ class _Agent(ToolLoop):
         limits = [
             "",
             "YOUR LIMITS",
-            f"{self.budget.max_rounds} rounds of experiments, "
-            f"{self.laboratory.experiments_left} experiments, "
+            f"{self.budget.max_rounds} rounds of changes, {self.laboratory.left('intervene')} changes in "
+            f"all, {self.laboratory.left('observe')} observations, "
             f"{max(0, self.deadline - asyncio.get_running_loop().time()) / 60:.0f} minutes.",
         ]
         return "\n".join([*self._about_the_failure(), *self._about_the_project(), *limits])
 
     def _changed_something(self) -> bool:
         return any(proposal.action.kind == "intervene" for proposal, _ in self.laboratory.results)
-
-    # --- What it knows at the start ---
 
 
 _KINDS = {kind.model_fields["kind"].default: kind for kind in get_args(get_args(Change)[0])}
@@ -431,14 +506,23 @@ def _as_proposal(
 ) -> dict[str, Any]:
     """The tools are flat, because small models fill in nested choices badly. The records are not."""
     if tool == "observe":
+        if not {"expect_contains", "expect_lacks", "expect_exit_code"} & arguments.keys():
+            raise ValueError(
+                "observe also needs what you expect to see: expect_contains, expect_lacks or expect_exit_code"
+            )
         expected = {
             "contains": arguments.get("expect_contains", ""),
             "lacks": arguments.get("expect_lacks", ""),
             "exit_code": arguments.get("expect_exit_code"),
         }
-        action: dict[str, Any] = {"kind": "observe", "command": arguments["command"]}
+        action: dict[str, Any] = {
+            "kind": "observe",
+            "command": arguments["command"],
+            "changes": [change.model_dump() for change in earlier],
+        }
         return {
             "hypothesis_id": hypothesis_id,
+            "builds_on": arguments["builds_on"] if earlier else None,
             "action": action,
             "expectation": {"kind": "output", **expected},
         }

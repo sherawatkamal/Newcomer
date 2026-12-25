@@ -36,6 +36,8 @@ class Turn:
     output_tokens: int = 0
     shortened: int = 0
     """How many earlier tool replies were replaced by their summary before this request."""
+    forgotten: tuple[str, ...] = ()
+    """The ids of the calls that those replies answered. The model can no longer see them."""
 
 
 class ModelError(Exception):
@@ -60,4 +62,8 @@ class Provider(Protocol):
     def settings(self) -> dict[str, Any]:
         """What to record about the model in the run's log. Never a key."""
 
-    def start(self, system: str, tools: Sequence[ToolSpec]) -> Conversation: ...
+    def start(
+        self, system: str, tools: Sequence[ToolSpec], *, history_tokens: int | None = None
+    ) -> Conversation:
+        """`history_tokens`: from this size on, old tool replies are replaced by their summaries.
+        Without it, only when the context fills up."""

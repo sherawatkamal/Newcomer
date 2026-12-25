@@ -1,0 +1,13 @@
+diff --git a/src/lib/options/checkoutdated.js b/src/lib/options/checkoutdated.js
+index d03b4a9e89925c620050da77e46fe71176e896fe..33d6e53a89f6353d8cfac777c250b94a881ae5e1 100644
+--- a/src/lib/options/checkoutdated.js
++++ b/src/lib/options/checkoutdated.js
+@@ -135,7 +135,7 @@ module.exports.getTaskOptions = function getTaskOptions( task ) {
+                                        taskopts.checkoutdated || {});
+   const  chkignore    = Object.assign( module.exports.getChkOutdatedIgnoreOptions(),
+                                        /* istanbul ignore next */
+-                                       taskopts.checkoutdated.ignore || {});
++                                       (taskopts.checkoutdated || {}).ignore || {});
+ 
+   const  options      = Object.assign( module.exports.getOptions(), taskopts );
+          options.node = { };

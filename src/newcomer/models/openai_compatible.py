@@ -10,6 +10,8 @@ from newcomer.models.types import ContextFullError, ModelError, ToolCall, ToolRe
 MAX_REPLY_TOKENS = 6000
 SHORTEN_ABOVE = 0.75
 SHORTEN_TO = 0.5
+SHORTEN_HISTORY_TO = 0.65
+"""Well below the limit, because each shortening makes the server read the conversation again."""
 KEEP_RECENT_REPLIES = 3
 
 
@@ -46,8 +48,10 @@ class OpenAICompatibleProvider:
             trust_env=False,
         )
 
-    def start(self, system: str, tools: Sequence[ToolSpec]) -> "OpenAICompatibleConversation":
-        return OpenAICompatibleConversation(self, system, tools)
+    def start(
+        self, system: str, tools: Sequence[ToolSpec], *, history_tokens: int | None = None
+    ) -> "OpenAICompatibleConversation":
+        return OpenAICompatibleConversation(self, system, tools, history_tokens)
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -71,8 +75,18 @@ class OpenAICompatibleProvider:
 
 
 class OpenAICompatibleConversation:
-    def __init__(self, provider: OpenAICompatibleProvider, system: str, tools: Sequence[ToolSpec]) -> None:
+    def __init__(
+        self,
+        provider: OpenAICompatibleProvider,
+        system: str,
+        tools: Sequence[ToolSpec],
+        history_tokens: int | None = None,
+    ) -> None:
         self._provider = provider
+        above, to = provider.context_tokens * SHORTEN_ABOVE, provider.context_tokens * SHORTEN_TO
+        if history_tokens and history_tokens < above:
+            above, to = history_tokens, history_tokens * SHORTEN_HISTORY_TO
+        self._shorten_above, self._shorten_to = above, to
         self._messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
         self._tools = [
             {
@@ -96,7 +110,7 @@ class OpenAICompatibleConversation:
                 self._messages.append(
                     {"role": "tool", "tool_call_id": reply.call_id, "content": reply.content}
                 )
-        shortened = self._make_room()
+        forgotten = self._make_room()
 
         # Some models drop earlier reasoning when a new user message arrives, so
         # only then may the server's count go down.
@@ -128,24 +142,26 @@ class OpenAICompatibleConversation:
             stop="length" if finish == "length" else "refusal" if finish == "content_filter" else "done",
             input_tokens=input_tokens,
             output_tokens=output_tokens,
-            shortened=shortened,
+            shortened=len(forgotten),
+            forgotten=tuple(forgotten),
         )
 
-    def _make_room(self) -> int:
-        """Replaces old tool replies with their summaries when the context fills up. Returns how many."""
+    def _make_room(self) -> list[str]:
+        """Replaces old tool replies with their summaries when there are too many. Returns their calls."""
         limit = self._provider.context_tokens
-        if self._estimate() <= limit * SHORTEN_ABOVE:
-            return 0
-        before = len(self._summaries)
+        if self._estimate() <= self._shorten_above:
+            return []
+        forgotten = []
         for index in sorted(self._summaries)[:-KEEP_RECENT_REPLIES]:
             self._messages[index] = {**self._messages[index], "content": self._summaries.pop(index)}
+            forgotten.append(str(self._messages[index]["tool_call_id"]))
             # The server's count no longer describes these messages.
             self._known_messages = self._known_tokens = 0
-            if self._estimate() <= limit * SHORTEN_TO:
+            if self._estimate() <= self._shorten_to:
                 break
         if self._estimate() > limit - MAX_REPLY_TOKENS:
             raise ContextFullError(f"The conversation no longer fits in {limit} tokens.")
-        return before - len(self._summaries)
+        return forgotten
 
     def _estimate(self) -> int:
         """Tokens in the whole request, guessed on the high side where not yet counted."""

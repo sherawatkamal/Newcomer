@@ -16,7 +16,7 @@ from newcomer.investigate.store import EventStore
 from newcomer.sandbox.container import DockerSandbox
 from newcomer.sandbox.session import REPO_DIR, ShellSession
 
-Role = Literal["setup", "target", "regression", "intervention", "observation"]
+Role = Literal["setup", "target", "regression", "acceptance", "intervention", "observation"]
 
 
 class Recorder:

@@ -6,6 +6,7 @@ Whatever a model asks for is checked here before anything happens. A refused cal
 import contextlib
 import inspect
 import json
+import re
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -15,28 +16,41 @@ from typing import Any, ClassVar, Literal
 from newcomer.investigate.commands import Recorder
 from newcomer.investigate.experiments import MANIFESTS, Baseline
 from newcomer.investigate.schemas import AgentUsage, Edit, Environment, Run
+from newcomer.investigate.store import find_output, output_names
 from newcomer.models.types import Provider, ToolCall, ToolReply, ToolSpec
 from newcomer.repo.frozen import FrozenRepo
 
 MAX_FILE_BYTES = 1_000_000
 MAX_SHOWN = 6000
-"""Characters of a file or an output in one reply."""
+"""Characters of the original failure's output, at the start."""
+MAX_PART = 4000
+"""Characters of a file or an output in one reply. Every later request carries them again."""
 MAX_SHOWN_AT_START = 3000
-MAX_MATCHES = 30
-MAX_LISTED = 120
+MAX_LINE = 300
+MAX_MATCHES = 20
+MAX_LISTED = 80
+MAX_LISTED_ALIKE = 12
 MAX_BAD_TURNS = 4
 MAX_SAME_CALL = 2
+FEW_LINES = 40
+HISTORY_TOKENS = 12_000
+"""From this size on, old replies are replaced by their summaries, and can be asked for again."""
 
 
 COUNTED = (
-    "turns", "rounds", "files_read", "refused_calls", "input_tokens", "output_tokens", "shortened",
+    "turns", "tool_calls", "rounds", "interventions", "observations", "repeated", "files_read",
+    "refused_calls", "input_tokens", "output_tokens", "shortened",
 )  # fmt: skip
 
 
 @dataclass
 class Usage:
     turns: int = 0
+    tool_calls: int = 0
     rounds: int = 0
+    interventions: int = 0
+    observations: int = 0
+    repeated: int = 0
     files_read: int = 0
     refused_calls: int = 0
     input_tokens: int = 0
@@ -78,9 +92,17 @@ class ToolLoop:
     run: Run
     recorder: Recorder
     max_turns: int
+    max_tokens: int
+    max_tool_calls: int
     usage: Usage
     log: Callable[[str], None]
     calls: Counter[str] = field(default_factory=Counter)
+    answered: dict[str, str] = field(default_factory=dict)
+    """What each call asked for, by its id."""
+    call_id: str = ""
+    """The call that is being answered. Empty for what the first message shows."""
+    visible: dict[str, dict[str, range]] = field(default_factory=dict)
+    """Lines of each file that the model can still see, by the call that asked for them."""
     ended: bool = False
 
     def _first_message(self) -> str:
@@ -88,12 +110,11 @@ class ToolLoop:
 
     async def converse(self) -> None:
         """Until a tool sets `ended`, or a limit stops it."""
-        conversation = self.provider.start(self.system, self.tools)
+        conversation = self.provider.start(self.system, self.tools, history_tokens=HISTORY_TOKENS)
         message: str | list[ToolReply] = self._first_message()
         bad_turns = 0
         while not self.ended:
-            if self.usage.turns >= self.max_turns:
-                raise Stopped("budget_exhausted", f"The {self.max_turns} replies of the model were used.")
+            self._check_limits()
             self.usage.turns += 1
             turn_number = self.usage.turns
             sent = message if isinstance(message, str) else [reply.content for reply in message]
@@ -107,6 +128,7 @@ class ToolLoop:
             self.usage.input_tokens += turn.input_tokens
             self.usage.output_tokens += turn.output_tokens
             self.usage.shortened += turn.shortened
+            self._forget(turn.forgotten)
             self.recorder.record(
                 "model_replied",
                 agent=self.who,
@@ -132,6 +154,23 @@ class ToolLoop:
                 bad_turns = bad_turns + 1 if all_refused else 0
             if not self.ended and bad_turns >= MAX_BAD_TURNS:
                 raise Stopped("error", f"The model made no usable tool call in {bad_turns} replies in a row.")
+
+    def _check_limits(self) -> None:
+        usage = self.usage
+        for used, most, what in (
+            (usage.turns, self.max_turns, "replies of the model"),
+            (usage.tool_calls, self.max_tool_calls, "tool calls"),
+            (usage.input_tokens + usage.output_tokens, self.max_tokens, "tokens"),
+        ):
+            if used >= most:
+                raise Stopped("budget_exhausted", f"All {most} {what} of the budget were used.")
+
+    def _forget(self, calls: Sequence[str]) -> None:
+        """What the model can no longer see, it may ask for again."""
+        for call in calls:
+            self.calls.pop(self.answered.pop(call, ""), None)
+            for parts in self.visible.values():
+                parts.pop(call, None)
 
     # --- Tool calls ---
 
@@ -163,6 +202,8 @@ class ToolLoop:
 
     def _check_call(self, call: ToolCall) -> tuple[dict[str, Any], str]:
         """The arguments, and a note for the model about those that were ignored."""
+        self.call_id = call.id
+        self.usage.tool_calls += 1
         tool = next((tool for tool in self.tools if tool.name == call.name), None)
         if tool is None:
             raise Refused(
@@ -184,9 +225,10 @@ class ToolLoop:
         note += self._fill_in(call, arguments, note)
         if missing := [name for name in tool.parameters["required"] if name not in arguments]:
             raise Refused(f"{call.name} also needs: {', '.join(missing)}.{note}")
-        # Looking again is fine once, because old replies are shortened when the context fills up.
+        # Counts from zero again once the reply was shortened: _forget().
         key = json.dumps([call.name, arguments], sort_keys=True)
         self.calls[key] += 1
+        self.answered[call.id] = key
         if self.calls[key] > MAX_SAME_CALL:
             raise Refused(
                 "You made exactly this call before, and its result won't change. Try something else."
@@ -200,11 +242,31 @@ class ToolLoop:
         if {"node_modules", "site-packages"} & set(path.split("/")):
             raise Refused("Installed packages aren't files of the project. Look at them with observe.")
         text = text_of(self.baseline.repo, path)
-        shown, first, last, total = part(text, arguments.get("first_line", 1), MAX_SHOWN)
+        total = len(text.removesuffix("\n").split("\n"))
+        wanted = min(max(1, arguments.get("first_line", 1)), total)
+        end = min(max(wanted, arguments.get("last_line", total)), total)
+        seen = {n for lines in self.visible.get(path, {}).values() for n in lines}
+        note = ""
+        # A few lines cost less than the reply that asks for them again, so they are simply sent.
+        if wanted in seen and end - wanted >= FEW_LINES:
+            unseen = next((n for n in range(wanted, end + 1) if n not in seen), None)
+            if unseen is None or ("last_line" not in arguments and unseen - wanted >= FEW_LINES):
+                last = unseen - 1 if unseen else end
+                after = f" What follows begins at first_line {last + 1}." if last < total else ""
+                told = f"Lines {wanted} to {last} of {path} are shown above, as they still are.{after}"
+                return told, told
+            note = f" (lines {wanted} to {unseen - 1} are shown above)"
+            wanted = unseen
+        if wanted not in seen:
+            end = min([n - 1 for n in seen if n > wanted] + [end])
+        shown, first, last, total = part(text, wanted, MAX_PART, end)
+        self.visible.setdefault(path, {})[self.call_id] = range(first, last + 1)
         self.usage.files_read += 1
         self.recorder.record("file_inspected", path=path, first_line=first, last_line=last, lines=total)
         self.log(f"{self.who}: read {path}, lines {first} to {last} of {total}")
-        heading = f"{path}, lines {first} to {last} of {total}:"
+        heading = f"{path}, lines {first} to {last} of {total}{note}:"
+        if last == end and last + 1 in seen:
+            shown += "\n(What follows is shown above.)"
         return f"{heading}\n{shown}", f"You read {path}, lines {first} to {last}. Read it again if needed."
 
     def _search_files(self, arguments: dict[str, Any]) -> tuple[str, str]:
@@ -218,7 +280,7 @@ class ToolLoop:
             except Refused:
                 continue
             found += [
-                f"{file.path}:{n}: {line.strip()[:200]}" for n, line in enumerate(lines, 1) if text in line
+                f"{file.path}:{n}: {line.strip()[:160]}" for n, line in enumerate(lines, 1) if text in line
             ]
         self.recorder.record("files_searched", text=text, matches=len(found))
         self.log(f"{self.who}: searched for {text!r}, {len(found)} matches")
@@ -231,15 +293,20 @@ class ToolLoop:
         return content, f"You searched for {text!r}: {len(found)} matches."
 
     def _read_output(self, arguments: dict[str, Any]) -> tuple[str, str]:
-        name = str(arguments["output_id"])
-        text = self.recorder.store.output(self.recorder.id, name)
+        asked = str(arguments["output_id"])
+        store = self.recorder.store
+        name = find_output(store, self.recorder.id, asked)
+        text = store.output(self.recorder.id, name)
         if text is None:
-            raise Refused(f"There is no output {name!r}. Use an id that you saw, such as run1-target.")
-        shown, first, last, total = part(text, arguments.get("first_line", 1), MAX_SHOWN)
+            known = ", ".join(output_names(store, self.recorder.id)[-12:])
+            raise Refused(f"There is no output {asked!r}. The latest are: {known}.")
+        shown, first, last, total = part(text, arguments.get("first_line", 1), MAX_PART)
         self.recorder.record("output_inspected", output=name, first_line=first, last_line=last, lines=total)
         self.log(f"{self.who}: read output {name}, lines {first} to {last} of {total}")
         heading = f"{name}, lines {first} to {last} of {total}:"
-        return f"{heading}\n{shown}", f"You read {name}, lines {first} to {last}."
+        if asked != name:
+            heading = f"{asked} is the output of {heading}"
+        return f"{heading}\n{shown}", f"You read {name}, lines {first} to {last}. Read it again if needed."
 
     def _check_edits(self, edits: Sequence[Edit]) -> None:
         contents: dict[str, bytes] = {}
@@ -313,14 +380,18 @@ class ToolLoop:
                 text = text_of(repo, path)
             except Refused:
                 continue
+            text, without = essential(text) if path.endswith(".toml") else (text, "")
             shown, _, last, total = part(text, 1, MAX_SHOWN_AT_START)
-            cut = f" (first {last} of {total} lines)" if last < total else ""
-            parts += ["", f"{path}{cut}:", shown]
+            notes = [f"first {last} of {total} lines"] if last < total else []
+            notes += [f"without {without}"] if without else []
+            about = f" ({', '.join(notes)})" if notes else ""
+            parts += ["", f"{path}{about}:", shown]
         paths = sorted(file.path for file in repo.files)
-        parts += ["", f"FILES ({len(paths)})", "\n".join(paths[:MAX_LISTED])]
-        if len(paths) > MAX_LISTED:
+        listed = list_files(paths)
+        parts += ["", f"FILES ({len(paths)})", *listed[:MAX_LISTED]]
+        if len(listed) > MAX_LISTED:
             self.usage.shortened += 1
-            parts.append(f"({len(paths) - MAX_LISTED} more)")
+            parts.append(f"({len(listed) - MAX_LISTED} more lines)")
         return parts
 
     def _code_around_the_failure(self) -> list[str]:
@@ -331,9 +402,9 @@ class ToolLoop:
             lines = text_of(self.baseline.repo, place.path).split("\n")
         except Refused:
             return []
-        first = max(1, place.line - 8)
-        shown = "\n".join(line[:300] for line in lines[first - 1 : place.line + 7])
-        return ["", f"CODE AT THE FAILURE ({place.path}, from line {first})", shown]
+        first, shown = around(lines, place.line)
+        code = "\n".join(line[:MAX_LINE] for line in shown)
+        return ["", f"CODE AT THE FAILURE ({place.path}, from line {first})", code]
 
 
 def _describe(environment: Environment) -> list[str]:
@@ -343,6 +414,61 @@ def _describe(environment: Environment) -> list[str]:
         listed = ", ".join(f"{name} {version}" for name, version in list(packages.items())[:60])
         parts.append(f"Installed {language} packages: {listed or 'none'}")
     return parts
+
+
+_SIDE_TOOLS = re.compile(
+    r"tool\.(ruff|black|isort|flake8|pylint|mypy|pyright|coverage|codespell|towncrier|bumpversion|cibuildwheel)\b"
+)
+_SIDE_KEYS = re.compile(r"(classifiers|keywords|authors|maintainers|license-files|urls)\b")
+
+
+def essential(text: str) -> tuple[str, str]:
+    """A TOML file without what never decides how a project runs, and the names of what was left out.
+    The lines that stay are unchanged."""
+    kept: list[str] = []
+    without: list[str] = []
+    section, depth, skipping = "", 0, False
+    for line in text.split("\n"):
+        if depth == 0:
+            if header := re.match(r"\[+\s*([^\]]+?)\s*\]", line):
+                section = header[1].replace('"', "")
+            key = _SIDE_KEYS.match(line) if section == "project" else None
+            if section == "project.urls":
+                name = section
+            elif tool := _SIDE_TOOLS.match(section):
+                name = tool[0]
+            else:
+                name = key[1] if key and not line.startswith("[") else ""
+            skipping = bool(name)
+            if name and name not in without:
+                without.append(name)
+        # A value may go on over several lines, until its brackets are closed.
+        if not line.startswith("["):
+            plain = re.sub(r"\"[^\"]*\"|'[^']*'|#.*", "", line)
+            depth = max(0, depth + plain.count("[") + plain.count("{") - plain.count("]") - plain.count("}"))
+        if not skipping:
+            kept.append(line)
+    return "\n".join(kept).strip("\n"), ", ".join(without)
+
+
+def list_files(paths: Sequence[str]) -> list[str]:
+    """One line for each file, but only one together for many that differ in a single part of their
+    path, such as locale/de/messages.po and locale/fr/messages.po."""
+    alike: dict[str, list[str]] = {}
+    for path in paths:
+        *folders, name = path.split("/")
+        patterns = ["/".join([*folders, f"*.{name.rpartition('.')[2]}"])] if "." in name else []
+        patterns += ["/".join([*folders[:n], "*", *folders[n + 1 :], name]) for n in range(1, len(folders))]
+        for pattern in patterns:
+            alike.setdefault(pattern, []).append(path)
+    lines = {path: path for path in paths}
+    for pattern, members in sorted(alike.items(), key=lambda item: -len(item[1])):
+        left = [path for path in members if path in lines]
+        if len(left) > MAX_LISTED_ALIKE:
+            for path in left[1:]:
+                del lines[path]
+            lines[left[0]] = f"{pattern} ({len(left)} files, such as {left[0]})"
+    return [lines[path] for path in sorted(lines)]
 
 
 def unpacked(value: Any, kind: str) -> Any:
@@ -367,13 +493,19 @@ def text_of(repo: FrozenRepo, path: str) -> str:
     return content.decode("utf-8", "replace")
 
 
-def part(text: str, first: int, limit: int) -> tuple[str, int, int, int]:
+def around(lines: Sequence[str], line: int, before: int = 8, after: int = 7) -> tuple[int, Sequence[str]]:
+    """The number of the first line that is shown, and the lines."""
+    first = max(1, line - before)
+    return first, lines[first - 1 : line + after]
+
+
+def part(text: str, first: int, limit: int, end: int | None = None) -> tuple[str, int, int, int]:
     """Whole lines from `first` on, up to `limit` characters: text, first line, last line, total."""
     lines = text.removesuffix("\n").split("\n")
     first = min(max(1, first), len(lines))
     shown: list[str] = []
     size = 0
-    for line in lines[first - 1 :]:
+    for line in lines[first - 1 : max(first, end) if end else None]:
         size += len(line) + 1
         if shown and size > limit:
             break

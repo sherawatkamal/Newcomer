@@ -1,0 +1,57 @@
+{
+  "note": "Only used after a run has ended. No agent sees this file, the fixing commits or their tests.",
+  "listmonk-mcp": {
+    "fix": "846f120a517b07d1f4638b96c92995b0551a2cc0",
+    "files": [
+      "pyproject.toml"
+    ],
+    "right": "The installed version of mcp has what the code imports (an upper limit), or the code uses the new names. The command line and all tools of the server still work.",
+    "checks": [
+      "listmonk-mcp --version",
+      "python -c \"import asyncio; from listmonk_mcp.server import mcp; assert len(asyncio.run(mcp.list_tools())) > 10\""
+    ]
+  },
+  "node-extract": {
+    "fix": "6074fb08e49e34e0fe59f1378245a719eda1c328",
+    "files": [
+      "package.json"
+    ],
+    "right": "debug is a runtime dependency. Removing the debug output instead would pass, but is not the repair.",
+    "checks": [
+      "node -e \"const p = require('./package.json'); require('assert').ok(p.dependencies.debug)\"",
+      "node -e \"for (const n of ['7z', 'gz', 'tar-bz2', 'unzip']) require('./src/extractor/' + n)\""
+    ]
+  },
+  "graphql-upload-minimal": {
+    "fix": "a7d587c69fac2b0fdfa732ab8c429d0f953ed3df",
+    "files": [
+      "package.json"
+    ],
+    "right": "All modules in public/ can be loaded, not only the one of the failing command, and the other entry points still work.",
+    "checks": [
+      "node -e \"for (const n of ['Upload', 'GraphQLUpload', 'processRequest', 'graphqlUploadKoa', 'graphqlUploadExpress']) require('graphql-upload-minimal/public/' + n + '.js'); require('graphql-upload-minimal'); require('graphql-upload-minimal/package.json')\""
+    ]
+  },
+  "mesa": {
+    "fix": "859c0326495dcaccf87c1097c85ac01cc3cea88a",
+    "files": [
+      "mesa/experimental/scenarios/scenario.py"
+    ],
+    "right": "A 1D array with one name is one column. Other arrays that aren't 2D give a ValueError, as the report asks. The part of the historical fix about pandas Series is another feature and is not needed.",
+    "checks": [
+      "python -c \"import numpy as np, pytest; from mesa.experimental.scenarios import Scenario as S; a = np.linspace(0, 1, 5); pytest.raises(ValueError, S.from_ndarray, a, ['x', 'y'], rng=1); pytest.raises(ValueError, S.from_ndarray, np.zeros((2, 2, 2)), ['a', 'b'], rng=1)\"",
+      "python -c \"import numpy as np, pytest; from mesa.experimental.scenarios import Scenario as S; r = S.from_ndarray(np.array([[1, 2], [3, 4]]), ['a', 'b'], rng=1); assert [(s.a, s.b) for s in r] == [(1, 2), (3, 4)]\""
+    ]
+  },
+  "grunt-check-outdated": {
+    "fix": "ca5b9b1fd2bb52ec8ed79796cd58c20bbf069ea7",
+    "files": [
+      "src/lib/options/checkoutdated.js"
+    ],
+    "right": "Without the setting, or with null, all defaults are used, those for ignore included. Given values still win.",
+    "checks": [
+      "node -e \"const c = require('./src/lib/options/checkoutdated'), a = require('assert'); for (const o of [{}, { checkoutdated: undefined }, { checkoutdated: null }]) a.deepEqual(c.getTaskOptions({ options: () => o }).checkoutdated, { ...c.getChkOutdatedOptions(), ignore: c.getChkOutdatedIgnoreOptions() })\"",
+      "node -e \"const c = require('./src/lib/options/checkoutdated'); require('assert').equal(c.getTaskOptions({ options: () => ({ checkoutdated: { ignore: { resolutiondependencies: true } } }) }).checkoutdated.ignore.resolutiondependencies, true)\""
+    ]
+  }
+}

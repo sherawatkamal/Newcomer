@@ -57,12 +57,15 @@ class ReproductionSpec(Record):
     command: str
     expected_error: str = ""
     regression: tuple[str, ...] = ()
+    acceptance: tuple[str, ...] = ()
+    """Checks of the behavior that the user expects. Each must succeed with a repair, also if it failed
+    before. Only the user can give them, and no agent sees them before one has rejected a repair."""
     folder: str = "."
     """Where every command starts, relative to the root of the repo."""
     timeout_seconds: float = Field(gt=0)
     """For each command."""
 
-    @field_validator("setup", "regression")
+    @field_validator("setup", "regression", "acceptance")
     @classmethod
     def _no_empty_commands(cls, commands: tuple[str, ...]) -> tuple[str, ...]:
         for command in commands:
@@ -86,8 +89,10 @@ class ReproductionSpec(Record):
 
     @property
     def sha256(self) -> str:
-        text = json.dumps(self.model_dump(mode="json"), sort_keys=True)
-        return hashlib.sha256(text.encode()).hexdigest()
+        fields = self.model_dump(mode="json")
+        if not self.acceptance:
+            del fields["acceptance"]  # so that contracts from before it existed keep their hash
+        return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
 # --- Evidence ---
@@ -107,7 +112,7 @@ class Execution(Record):
     """One command, run once."""
 
     id: str
-    role: Literal["setup", "target", "regression", "intervention", "observation"]
+    role: Literal["setup", "target", "regression", "acceptance", "intervention", "observation"]
     command: str
     exit_code: int | None
     """None if it was stopped because it took too long."""
@@ -231,10 +236,16 @@ Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,40}$")]
 Text = Annotated[str, Field(min_length=1, max_length=2000)]
 
 HypothesisStatus = Literal[
-    "proposed", "supported", "weakened", "refuted", "intervention_validated", "repair_verified"
+    "proposed",
+    "supported",
+    "weakened",
+    "refuted",
+    "intervention_validated",
+    "target_resolved",
+    "repair_verified",
 ]
-"""See the table in the plan. Only the verifier (verify.py) may give repair_verified. Nothing gives
-refuted any more: it is here for older investigations."""
+"""See the table in the plan. Only the verifier (verify.py) may give target_resolved or
+repair_verified. Nothing gives refuted any more: it is here for older investigations."""
 
 
 class Hypothesis(Record):
@@ -299,6 +310,8 @@ class Observe(Record):
 
     kind: Literal["observe"] = "observe"
     command: str = Field(min_length=1, max_length=10_000, pattern=r"^[^\x00]*\S[^\x00]*$")
+    changes: tuple[Change, ...] = Field(default=(), max_length=10)
+    """Made first, to see what an earlier experiment's changes do. The command itself still only looks."""
 
 
 class Intervene(Record):
@@ -378,6 +391,9 @@ class ExperimentPlan(Record):
 
 class ExperimentBudget(Record):
     max_experiments: int = Field(default=12, gt=0)
+    """Those that change something."""
+    max_observations: int = Field(default=8, gt=0)
+    """Those that only look. They have their own limit, so that looking can't use up the changes."""
     command_seconds: float = Field(default=300, gt=0)
     """For each observation or change. The contract's own commands keep the contract's limit."""
     total_seconds: float = Field(default=1800, gt=0)
@@ -496,15 +512,25 @@ class Diagnosis(Record):
 
 class AgentBudget(Record):
     max_rounds: int = Field(default=6, gt=0)
-    """Rounds of experiments. Those of one round run at the same time."""
+    """Rounds that change something. Experiments of one round run at the same time. Those that only look
+    cost no round."""
     max_turns: int = Field(default=30, gt=0)
     """Replies of the model."""
+    max_tool_calls: int = Field(default=60, gt=0)
+    max_tokens: int = Field(default=250_000, gt=0)
+    """Read and written, all requests together."""
 
 
 class AgentUsage(Record):
     model: dict[str, JsonValue] = {}
     turns: int = 0
+    tool_calls: int = 0
     rounds: int = 0
+    interventions: int = 0
+    """Experiments that ran and changed something. Records from before stage 5.1 don't have these."""
+    observations: int = 0
+    repeated: int = 0
+    """Experiments that shared the run of an earlier one, so nothing ran."""
     files_read: int = 0
     refused_calls: int = 0
     input_tokens: int = 0
@@ -554,6 +580,8 @@ class RepairBudget(Record):
     """Patches that are verified, whoever wrote them."""
     max_turns: int = Field(default=20, gt=0)
     """Replies of the model."""
+    max_tool_calls: int = Field(default=40, gt=0)
+    max_tokens: int = Field(default=250_000, gt=0)
     total_seconds: float = Field(default=1800, gt=0)
     """For the model and all verifications."""
 
@@ -635,6 +663,7 @@ class RegressionBaseline(Record):
 
     target: SuiteRun
     regression: tuple[SuiteRun, ...] = ()
+    acceptance: tuple[SuiteRun, ...] = ()
     fingerprint: Fingerprint
     environment: Environment
     limits: tuple[str, ...] = ()
@@ -643,7 +672,7 @@ class RegressionBaseline(Record):
 class Check(Record):
     """One condition of a verification."""
 
-    name: Literal["policy", "patch", "setup", "environment", "target", "regression"]
+    name: Literal["policy", "patch", "setup", "environment", "target", "regression", "acceptance"]
     result: Literal["passed", "failed", "unclear", "unavailable"]
     """unavailable: there is nothing to check it against."""
     detail: str

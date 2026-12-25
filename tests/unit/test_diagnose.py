@@ -5,9 +5,10 @@ the policy, the budgets, the judging and the event store.
 """
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -41,7 +42,7 @@ from newcomer.investigate.schemas import (
     TargetExpectation,
 )
 from newcomer.investigate.store import EventStore, read_investigation
-from newcomer.investigate.tool_loop import MAX_BAD_TURNS
+from newcomer.investigate.tool_loop import MAX_BAD_TURNS, essential, list_files
 from newcomer.models.types import ModelError, ToolCall, Turn
 from newcomer.repo.frozen import freeze_repo
 from newcomer.sandbox.prepared import PreparedImage
@@ -55,6 +56,7 @@ FILES = {
     "settings.py": "SIZE = 0\nNAME = 'x'\n",
     "tests/test_app.py": "def test_app():\n    assert True\n",
     "requirements.txt": "rich==14.0.0\n",
+    "long.txt": "".join(f"line {n};\n" for n in range(1, 101)),
 }
 FAILURE = (
     "Traceback (most recent call last):\n"
@@ -136,6 +138,9 @@ def investigate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Inv
         last_edit: Outcomes | None = None,
         rounds: int = 6,
         turns: int = 30,
+        tokens: int = 250_000,
+        calls: int = 60,
+        observations: int = 8,
         failure: str = FAILURE,
         experiments: int = 12,
         seconds: float = 60,
@@ -180,8 +185,12 @@ def investigate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Inv
                         Baseline(repo, profile_repo(repo), CONTRACT, "base", original),
                         Run(number=1, status="failed", fingerprint=original),
                         recorder,
-                        budget=ExperimentBudget(max_experiments=experiments, total_seconds=seconds),
-                        agent_budget=AgentBudget(max_rounds=rounds, max_turns=turns),
+                        budget=ExperimentBudget(
+                            max_experiments=experiments, max_observations=observations, total_seconds=seconds
+                        ),
+                        agent_budget=AgentBudget(
+                            max_rounds=rounds, max_turns=turns, max_tokens=tokens, max_tool_calls=calls
+                        ),
                         limits=SandboxLimits(),
                         log=log.append,
                     )
@@ -519,7 +528,10 @@ def test_invalid_calls_get_a_useful_answer(investigate: Investigate) -> None:
     assert len(done.refusals()) == len(wanted)
     for text, refusal in zip(wanted, done.refusals(), strict=True):
         assert text in refusal
-    assert any("Ignored: why. read_file only has: path, first_line." in text for text in done.model.received)
+    assert any(
+        "Ignored: why. read_file only has: path, first_line, last_line." in text
+        for text in done.model.received
+    )
     assert done.diagnosis and done.diagnosis.outcome == "intervention_validated"
     assert done.found.agent and done.found.agent.refused_calls == len(wanted)
     assert done.events.count("tool_call_refused") == len(wanted)
@@ -570,7 +582,7 @@ def test_budgets_end_it(investigate: Investigate) -> None:
         claim(None, "exp1", conclusion="no_diagnosis"),
         rounds=1,
     )
-    assert "All 1 rounds of experiments were used" in done.refusals()[0]
+    assert "All 1 rounds of changes were used" in done.refusals()[0]
     assert done.ran == ["exp1"]
 
 
@@ -581,7 +593,7 @@ def test_the_number_of_experiments_counts_within_a_round(investigate: Investigat
         claim(None, "exp1", conclusion="no_diagnosis"),
         experiments=1,
     )
-    assert "All experiments of the budget were used" in done.refusals()[0]
+    assert "not that many changes left" in done.refusals()[0]
     assert done.ran == ["exp1"]
 
 
@@ -653,3 +665,184 @@ def test_no_tool_lets_the_model_decide_a_result() -> None:
     fields = {name for tool in TOOLS for name in tool.parameters["properties"]}
     assert not fields & {"status", "outcome", "result", "prediction", "budget", "rounds", "setup", "timeout"}
     assert isinstance(Intervene.model_fields["kind"].default, str)
+
+
+# --- Stage 5.1: separate budgets, readable duplicates, less context ---
+
+
+def looking(command: str, name: str = "H1") -> ToolCall:
+    return ToolCall(
+        command, "observe", {"hypothesis_id": name, "command": command, "expect_contains": "SIZE"}
+    )
+
+
+def test_looking_uses_up_no_rounds_of_changes(investigate: Investigate) -> None:
+    done = investigate(
+        suspect("H1", "H2"),
+        together(looking("cat a")),
+        together(looking("cat b"), looking("cat c")),
+        together(looking("cat d")),
+        together(change("H1", edit("SIZE = 1"))),
+        together(looking("cat d")),
+        claim("H1", "exp4"),
+        table=FIXED,
+        rounds=1,
+    )
+    assert "You looked 3 times without testing a change" in done.refusals()[0]
+    usage = done.found.agent
+    assert usage and (usage.rounds, usage.interventions, usage.observations) == (1, 1, 3)
+    assert done.diagnosis and done.diagnosis.outcome == "intervention_validated"
+    assert "1 changes in 1 rounds, 3 observations" in " ".join(done.screen.split())
+
+
+def test_observations_have_a_limit_of_their_own(investigate: Investigate) -> None:
+    done = investigate(
+        suspect("H1", "H2"),
+        together(looking("cat a"), looking("cat b")),
+        together(change("H1", edit("SIZE = 1"))),
+        claim("H1", "exp2"),
+        table=FIXED,
+        observations=1,
+    )
+    assert "All 1 observations of the budget were used. You can still use test_change" in done.refusals()[0]
+    assert done.ran == ["exp1", "exp2"]
+    assert done.diagnosis and done.diagnosis.outcome == "intervention_validated"
+
+
+def test_the_output_of_a_repeated_experiment_can_be_read(investigate: Investigate) -> None:
+    wrong = change("H1", edit("SIZE = -1"))
+    done = investigate(
+        suspect("H1", "H2"),
+        together(wrong),
+        together(change("H2", edit("SIZE = -1"))),
+        *[call("read_output", output_id=name) for name in ("exp2-target", "exp2", "exp1", "exp9")],
+        claim(None, "exp1", conclusion="no_diagnosis"),
+        table={"SIZE = -1": (1, FAILURE + "Tried minus one.\n")},
+    )
+    assert done.ran == ["exp1"]
+    usage = done.found.agent
+    assert usage and (usage.interventions, usage.repeated, usage.rounds) == (1, 1, 1)
+    alias, short, own, unknown = done.model.received[4:8]
+    for told in (alias, short, own):
+        assert "Tried minus one." in told and "exp1-target, lines 1 to" in told
+    assert "exp2-target is the output of exp1-target" in alias
+    assert "The latest are: exp1-target" in unknown
+
+
+def test_a_new_error_is_shown_with_the_changed_code(investigate: Investigate) -> None:
+    broke = FAILURE.replace("/home/newcomer/repo/app.py", "/work/repo/settings.py").replace(
+        "line 4", "line 1"
+    )
+    done = investigate(
+        suspect("H1", "H2"),
+        together(change("H1", edit("SIZE = None"))),
+        claim(None, "exp1", conclusion="no_diagnosis"),
+        table={"SIZE = None": (1, broke.replace("ValueError: size is too small", "AssertionError: 3 != 4"))},
+    )
+    told = json.loads(done.model.received[2])[0]
+    assert "AssertionError: 3 != 4" in told
+    assert "settings.py with your change, from line 1:\nSIZE = None\nNAME = 'x'" in told
+    assert "its result is not the expected one" in told
+    assert "without builds_on" in told and "use builds_on exp1" in told
+
+
+@pytest.mark.parametrize(
+    ("limit", "reason"),
+    [
+        ({"tokens": 200}, "All 200 tokens of the budget"),
+        ({"calls": 2}, "All 2 tool calls"),
+        ({"turns": 2}, "All 2 replies of the model"),
+    ],
+)
+def test_each_exhausted_budget_is_named(investigate: Investigate, limit: dict[str, int], reason: str) -> None:
+    done = investigate(
+        call("search_files", text="SIZE"), call("search_files", text="NAME"), suspect("H1", "H2"), **limit
+    )
+    assert done.diagnosis and done.diagnosis.outcome == "budget_exhausted"
+    assert reason in done.diagnosis.reason
+
+
+def reading(first: int | None = None, last: int | None = None) -> Turn:
+    lines = {"first_line": first, "last_line": last}
+    return call("read_file", path="long.txt", **{name: n for name, n in lines.items() if n})
+
+
+def test_the_same_lines_are_not_sent_twice(investigate: Investigate) -> None:
+    done = investigate(
+        reading(last=60), reading(), reading(5, 58), reading(50, 100), reading(10, 20), suspect("H1"), turns=6
+    )
+    first, again, inside, further, few = (json.loads(text)[0] for text in done.model.received[1:6])
+    assert "line 60;" in first and "line 61;" not in first
+    assert "Lines 1 to 60 of long.txt are shown above" in again and "first_line 61" in again
+    assert "Lines 5 to 58 of long.txt are shown above" in inside
+    assert "lines 61 to 100 of 100 (lines 50 to 60 are shown above)" in further
+    assert "line 60;" not in further and "line 100;" in further
+    assert "line 10;" in few and "line 21;" not in few, "a few lines cost less than asking again"
+
+
+def test_what_was_forgotten_can_be_read_again(investigate: Investigate) -> None:
+    look = ToolCall("one", "read_file", {"path": "long.txt"})
+    done = investigate(
+        together(look),
+        replace(together(replace(look, id="two")), forgotten=("one",)),
+        together(replace(look, id="three")),
+        suspect("H1"),
+        turns=4,
+    )
+    texts = [json.loads(text)[0] for text in done.model.received[1:4]]
+    assert ["line 7;" in text for text in texts] == [True, True, False]
+    assert done.refusals() == []
+
+
+def test_an_observation_can_show_what_a_change_does(investigate: Investigate) -> None:
+    def seeing(command: str, **more: str) -> ToolCall:
+        return replace(looking(command), arguments={**(looking(command).arguments or {}), **more})
+
+    done = investigate(
+        suspect("H1", "H2"),
+        together(change("H1", edit("SIZE = 2"))),
+        together(seeing("cat settings.py"), seeing("cat settings.py", builds_on="exp1")),
+        claim(None, "exp1", conclusion="no_diagnosis"),
+        table={"cat settings.py": (0, "SIZE = 2\n")},
+    )
+    plain, changed = json.loads(done.model.received[3])
+    assert "without any of your changes" in plain and "With the changes of exp1." in changed
+    assert done.ran == ["exp1", "exp2", "exp3"], "they are different experiments"
+    action = done.found.experiments[2].experiment.proposal.action
+    assert isinstance(action, Observe) and [change.kind for change in action.changes] == ["edit"]
+    assert "look with the changes of exp1: cat settings.py" in " ".join(done.screen.split())
+
+
+def test_a_long_list_of_files_is_folded() -> None:
+    languages = [f"src/locale/{name}/LC/app.po" for name in "abcdefghijklmnop"]
+    pages = [f"docs/{n}.md" for n in range(20)]
+    listed = list_files(sorted(["README.md", "src/app.py", *languages, *pages]))
+    assert listed == [
+        "README.md",
+        "docs/*.md (20 files, such as docs/0.md)",
+        "src/app.py",
+        "src/locale/*/LC/app.po (16 files, such as src/locale/a/LC/app.po)",
+    ]
+
+
+def test_settings_of_linters_are_left_out_of_a_toml_file() -> None:
+    kept = """[project]
+name = "x"
+dependencies = [
+  "a[b]>=1",
+]
+"""
+    side = """classifiers = [
+  "One :: Two",
+]
+urls.Home = "x"
+"""
+    end = """[tool.pytest.ini_options]
+addopts = "-q"
+[[tool.mine]]
+a = 1"""
+    text, without = essential(
+        f'{kept}{side}[tool.ruff]\nlint.select = [\n  "[",\n]\n[tool.ruff.lint]\na = 1\n{end}'
+    )
+    assert text == kept + end
+    assert without == "classifiers, urls, tool.ruff"
