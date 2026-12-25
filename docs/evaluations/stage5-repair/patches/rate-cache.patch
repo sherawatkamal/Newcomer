@@ -1,0 +1,10 @@
+diff --git a/config/default.json b/config/default.json
+index 7c005bb4fd04e7004356dee8a06858b29ae936ad..82de701a7cf44eab6686f982bfb10c2d3ee2e78e 100644
+--- a/config/default.json
++++ b/config/default.json
+@@ -1,4 +1,4 @@
+ {
+   "currencies": ["EUR", "USD", "JPY"],
+-  "cacheMinutes": 15
++  "cacheSeconds": 15
+ }

@@ -1,0 +1,112 @@
+{
+  "frozen": "2026-12-25, before any of these ran",
+  "budgets": {
+    "max_rounds": 6,
+    "max_experiments": 12,
+    "max_observations": 8,
+    "max_turns": 30,
+    "max_tool_calls": 60,
+    "max_tokens": 250000,
+    "minutes": 30,
+    "max_repairs": 3,
+    "note": "the defaults, the same for every case; the repair has its own tokens and minutes, with 20 turns and 40 tool calls"
+  },
+  "model": {
+    "model": "qwen3.5:9b",
+    "server": "Ollama 0.40.25, on this computer",
+    "context_tokens": 32768,
+    "seed": 1
+  },
+  "cases": [
+    {
+      "name": "listmonk-mcp",
+      "repository": "https://github.com/rhnvrm/listmonk-mcp",
+      "commit": "ffb546903978698c8a49dbd8122a3714e81e9948",
+      "kind": "dependency (Python)",
+      "failure": "A fresh install gets a major version of a dependency that no longer has what the code imports.",
+      "setup": [
+        "python -m pip install -e '.[dev]'"
+      ],
+      "command": "listmonk-mcp --help",
+      "expect": "cannot import name 'FastMCP'",
+      "check": [
+        "python -m pytest"
+      ],
+      "accept": [
+        "python -m pytest"
+      ]
+    },
+    {
+      "name": "node-extract",
+      "repository": "https://github.com/mborne/node-extract",
+      "commit": "585e5b29657379e73c04f6f950ea8dc5319f8ae1",
+      "kind": "dependency (Node.js)",
+      "failure": "The package can't be loaded when it is installed without the development dependencies.",
+      "setup": [
+        "npm install --omit=dev"
+      ],
+      "command": "node -e \"require('.')\"",
+      "expect": "Cannot find module 'debug'",
+      "check": [
+        "npm install && npm test"
+      ],
+      "accept": [
+        "node -e \"require('assert').equal(typeof require('.'), 'function')\""
+      ]
+    },
+    {
+      "name": "graphql-upload-minimal",
+      "repository": "https://github.com/flash-oss/graphql-upload-minimal",
+      "commit": "af3db0c55d9de77599f089246d29272518c9199b",
+      "kind": "configuration (Node.js)",
+      "failure": "Modules that the documentation says can be loaded are not reachable.",
+      "setup": [
+        "npm ci"
+      ],
+      "command": "node -e \"require('graphql-upload-minimal/public/GraphQLUpload.js')\"",
+      "expect": "ERR_PACKAGE_PATH_NOT_EXPORTED",
+      "check": [
+        "npm test"
+      ],
+      "accept": [
+        "node --input-type=module -e \"await import('graphql-upload-minimal/public/GraphQLUpload.js')\""
+      ]
+    },
+    {
+      "name": "mesa",
+      "repository": "https://github.com/mesa/mesa",
+      "commit": "6d58ef850c0b9276dfaca1a223f76b0f1ce11db0",
+      "kind": "application (Python)",
+      "failure": "A one-dimensional array with a single parameter name crashes instead of giving one scenario per value.",
+      "setup": [
+        "python -m pip install -e . pytest pytest-mock"
+      ],
+      "command": "python -c \"import numpy as np; from mesa.experimental.scenarios import Scenario; Scenario.from_ndarray(np.linspace(0.1, 0.9, 5), ['density'], rng=42)\"",
+      "expect": "IndexError: tuple index out of range",
+      "check": [
+        "python -m pytest tests/experimental/scenarios"
+      ],
+      "accept": [
+        "python -c \"import numpy as np; from mesa.experimental.scenarios import Scenario; a = np.linspace(0.1, 0.9, 5); assert [s.density for s in Scenario.from_ndarray(a, ['density'], rng=42)] == list(a)\""
+      ]
+    },
+    {
+      "name": "grunt-check-outdated",
+      "repository": "https://github.com/db-developer/grunt-check-outdated",
+      "commit": "ea4a831019198606780eb4a19f291d70307ab12f",
+      "kind": "application (Node.js)",
+      "failure": "A task without the optional setting crashes instead of using the defaults.",
+      "setup": [
+        "npm ci"
+      ],
+      "command": "node -e \"require('./src/lib/options/checkoutdated').getTaskOptions({ options: () => ({}) })\"",
+      "expect": "Cannot read properties of undefined (reading 'ignore')",
+      "check": [
+        "npm test"
+      ],
+      "accept": [
+        "node -e \"const c = require('./src/lib/options/checkoutdated'); c.toArgs({}, { options: () => ({ checkoutdated: null }) }).then(v => require('assert').deepEqual(v.args.slice(1), ['--columns', 'name,current,wanted,latest']))\""
+      ]
+    }
+  ]
+}

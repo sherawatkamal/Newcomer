@@ -9,10 +9,18 @@ from newcomer.investigate.schemas import (
     Execution,
     RegressionBaseline,
     ReproductionSpec,
+    SuiteComparison,
     SuiteRun,
 )
-from newcomer.investigate.suites import read_suite
-from newcomer.investigate.verdict import check_setup, check_target, compare_environments, decide
+from newcomer.investigate.suites import compare_suites, read_suite
+from newcomer.investigate.verdict import (
+    check_acceptance,
+    check_regression,
+    check_setup,
+    check_target,
+    compare_environments,
+    decide,
+)
 
 CRASH = (
     'Traceback (most recent call last):\n  File "/work/repo/app.py", line 3, in <module>\nValueError: no rate'
@@ -143,10 +151,25 @@ def check(name: str, result: str) -> Check:
     return Check.model_validate({"name": name, "result": result, "detail": f"{name} {result}"})
 
 
+def suite(level: str = "tests", problem: str = "") -> SuiteRun:
+    return SuiteRun.model_validate(
+        {"command": "npm test", "execution_id": "x", "exit_code": 0, "level": level, "problem": problem}
+    )
+
+
 def baseline(problem: str = "") -> RegressionBaseline:
-    suite = SuiteRun(command="npm test", execution_id="x", exit_code=0, level="exit_code", problem=problem)
     found = fingerprint("x", CRASH, 1, truncated=False)
-    return RegressionBaseline(target=suite, regression=(suite,), fingerprint=found, environment=HERE)
+    one = suite(problem=problem)
+    return RegressionBaseline(target=one, regression=(one,), fingerprint=found, environment=HERE)
+
+
+RESULTS = {"passed": "kept", "failed": "regressed", "unclear": "unclear", "unavailable": "nothing_to_keep"}
+
+
+def compared(result: str) -> SuiteComparison:
+    return SuiteComparison.model_validate(
+        {"command": "npm test", "before": suite(), "after": suite(), "result": result, "reason": "Because."}
+    )
 
 
 @pytest.mark.parametrize(
@@ -154,8 +177,8 @@ def baseline(problem: str = "") -> RegressionBaseline:
     [
         ([("target", "passed"), ("regression", "passed")], "verified"),
         ([("target", "passed"), ("regression", "passed"), ("regression", "unavailable")], "verified"),
-        ([("target", "passed"), ("regression", "unavailable")], "verified_without_regression_tests"),
-        ([("target", "passed")], "verified_without_regression_tests"),
+        ([("target", "passed"), ("regression", "unavailable")], "target_resolved"),
+        ([("target", "passed")], "target_resolved"),
         ([("target", "passed"), ("regression", "unclear")], "inconclusive"),
         ([("target", "unclear"), ("regression", "failed")], "rejected"),
         ([("target", "passed"), ("regression", "passed"), ("policy", "failed")], "rejected"),
@@ -166,9 +189,68 @@ def baseline(problem: str = "") -> RegressionBaseline:
     ],
 )
 def test_the_verdict(checks: list[tuple[str, str]], verdict: str) -> None:
-    assert decide([check(*one) for one in checks], baseline())[0] == verdict
+    suites = [compared(RESULTS[result]) for name, result in checks if name == "regression"]
+    assert decide([check(*one) for one in checks], baseline(), suites)[0] == verdict
 
 
 def test_a_regression_command_that_could_not_be_used_prevents_full_verification() -> None:
     checks = [check("target", "passed"), check("regression", "passed")]
-    assert decide(checks, baseline("it took too long"))[0] == "verified_without_regression_tests"
+    assert decide(checks, baseline("it took too long"), [compared("kept")])[0] == "target_resolved"
+
+
+def test_one_complete_comparison_does_not_make_up_for_another() -> None:
+    checks = [check("target", "passed"), check("regression", "passed"), check("regression", "unavailable")]
+    verdict, reason = decide(checks, baseline(), [compared("kept"), compared("unproven")])
+    assert verdict == "target_resolved" and "only in part. npm test: Because." in reason
+
+
+def test_a_regression_outweighs_missing_names() -> None:
+    checks = [check("target", "passed"), check("regression", "unavailable"), check("regression", "failed")]
+    assert decide(checks, baseline(), [compared("unproven"), compared("regressed")])[0] == "rejected"
+
+
+@pytest.mark.parametrize(
+    ("output", "after", "verdict"),
+    [
+        ("Ran 7 tests in 0.1s\n\nOK", 0, "target_resolved"),
+        ("all fine", 0, "target_resolved"),
+        ("all fine", 1, "rejected"),
+        ("✔ a (1ms)", 0, "verified"),
+    ],
+)
+def test_from_the_output_to_the_verdict(output: str, after: int, verdict: str) -> None:
+    if "✔" in output:
+        output = node(output, passed=1, failed=0)
+    pair = compare_suites(one_run(0, output), one_run(after, output))
+    checks = [check("target", "passed"), check_regression(pair)]
+    assert decide(checks, baseline(), [pair])[0] == verdict
+
+
+def one_run(exit_code: int | None, output: str = "", problem: str = "") -> SuiteRun:
+    return read_suite(execution(exit_code, "check"), output, None, problem)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "result"),
+    [
+        (one_run(1), one_run(0), "passed"),
+        (one_run(0), one_run(0), "passed"),
+        (one_run(1), one_run(1), "failed"),  # that it failed before is no excuse
+        (one_run(0), one_run(1), "failed"),
+        (one_run(1), one_run(127), "unclear"),
+        (one_run(1), one_run(None, problem="it took too long"), "unclear"),
+        (one_run(1), one_run(0, node(passed=0, failed=0)), "unclear"),
+        (one_run(1), one_run(0, node(passed=1, failed=1)), "failed"),
+    ],
+)
+def test_a_check_of_the_behavior_must_pass(before: SuiteRun, after: SuiteRun, result: str) -> None:
+    check = check_acceptance(before, after)
+    assert (check.name, check.result) == ("acceptance", result)
+
+
+def test_checks_of_the_behavior_are_no_regression_tests() -> None:
+    passed = [("target", "passed"), ("acceptance", "passed")]
+    verdict, reason = decide([check(*one) for one in passed], baseline())
+    assert verdict == "target_resolved"
+    assert "your check of the behavior passed" in reason
+    assert decide([check(*passed[0]), check("acceptance", "failed")], baseline())[0] == "rejected"

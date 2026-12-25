@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -33,9 +33,14 @@ class Turn:
     tool_calls: list[ToolCall] = field(default_factory=list)
     stop: Literal["done", "length", "refusal"] = "done"
     input_tokens: int = 0
+    """Counted by the server, like output_tokens."""
     output_tokens: int = 0
+    estimated_tokens: int = 0
+    """What we expected the request to be, before the server counted it."""
     shortened: int = 0
     """How many earlier tool replies were replaced by their summary before this request."""
+    forgotten: tuple[str, ...] = ()
+    """The ids of the calls that those replies answered. The model can no longer see them."""
 
 
 class ModelError(Exception):
@@ -44,6 +49,27 @@ class ModelError(Exception):
 
 class ContextFullError(ModelError):
     """The conversation no longer fits, even after shortening old outputs."""
+
+
+class TransientModelError(ModelError):
+    """The same request may work a moment later: the server is busy or restarting, or one reply broke it."""
+
+    def __init__(self, reason: str, status: int | None = None) -> None:
+        super().__init__(reason)
+        self.status = status
+
+
+@dataclass(frozen=True)
+class Retry:
+    """A request that failed and will be sent again."""
+
+    number: int
+    """1 for the first."""
+    most: int
+    reason: str
+    status: int | None
+    """The HTTP status, if there was an answer."""
+    wait_seconds: float
 
 
 class Conversation(Protocol):
@@ -60,4 +86,15 @@ class Provider(Protocol):
     def settings(self) -> dict[str, Any]:
         """What to record about the model in the run's log. Never a key."""
 
-    def start(self, system: str, tools: Sequence[ToolSpec]) -> Conversation: ...
+    def start(
+        self,
+        system: str,
+        tools: Sequence[ToolSpec],
+        *,
+        history_tokens: int | None = None,
+        on_retry: Callable[[Retry], None] | None = None,
+    ) -> Conversation:
+        """`history_tokens`: from this size on, old tool replies are replaced by their summaries.
+        Without it, only when the context fills up.
+        `on_retry` is told before a failed request is sent again, and may raise to prevent it. Without it,
+        nothing is sent again."""

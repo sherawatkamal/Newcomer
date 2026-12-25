@@ -49,6 +49,23 @@ CREATE TABLE outputs (
 """
 
 
+_OLD_VERDICT = "verified_without_regression_tests"
+_RENAMED = ("verification_finished", "repair_retried", "hypothesis_status_updated")
+
+
+def _with_todays_names(kind: str, data: dict[str, Any], unverified: set[str]) -> dict[str, Any]:
+    """Older investigations used names with "verified" in them for what is only target_resolved. Nothing
+    may read them as verified, so they are translated here. What is saved stays as it is."""
+    if kind == "verification_finished" and data["result"]["verdict"] == _OLD_VERDICT:
+        return {**data, "result": {**data["result"], "verdict": "target_resolved"}}
+    if kind == "repair_retried" and data.get("verdict") == _OLD_VERDICT:
+        return {**data, "verdict": "target_resolved"}
+    renamed = kind == "hypothesis_status_updated" and data["status"] == "repair_verified"
+    if renamed and data.get("because_of") in unverified:
+        return {**data, "status": "target_resolved"}
+    return data
+
+
 class EventStore:
     """One SQLite file. Everything that goes in is redacted here, so no caller can forget it."""
 
@@ -118,10 +135,34 @@ class EventStore:
             "SELECT seq, at, type, data FROM events WHERE investigation_id = ? AND seq > ? ORDER BY seq",
             (investigation_id, after),
         )
+        found = [(seq, at, kind, json.loads(data)) for seq, at, kind, data in rows]
+        unverified = self._unverified(investigation_id) if any(e[2] in _RENAMED for e in found) else set()
         return [
-            Event(investigation_id=investigation_id, seq=seq, at=at, type=kind, data=json.loads(data))
-            for seq, at, kind, data in rows
+            Event(
+                investigation_id=investigation_id,
+                seq=seq,
+                at=at,
+                type=kind,
+                data=_with_todays_names(kind, data, unverified),
+            )
+            for seq, at, kind, data in found
         ]
+
+    def ids(self) -> list[str]:
+        """All investigations, the newest first."""
+        rows = self._db.execute(
+            "SELECT investigation_id FROM events WHERE seq = 1 ORDER BY at DESC, investigation_id DESC"
+        )
+        return [str(name) for (name,) in rows]
+
+    def _unverified(self, investigation_id: str) -> set[str]:
+        """The accepted repairs that nothing showed to be free of side effects."""
+        rows = self._db.execute(
+            "SELECT data FROM events WHERE investigation_id = ? AND type = 'verification_finished'",
+            (investigation_id,),
+        )
+        results = [json.loads(data)["result"] for (data,) in rows]
+        return {r["candidate_id"] for r in results if r["verdict"] in (_OLD_VERDICT, "target_resolved")}
 
     def close(self) -> None:
         self._db.close()
@@ -135,6 +176,31 @@ class EventStore:
 
 def new_id() -> str:
     return f"inv-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+
+
+def output_names(store: EventStore, investigation_id: str) -> list[str]:
+    """The ids of all saved outputs, in the order in which their commands ended."""
+    finished = [e.data["execution"] for e in store.events(investigation_id) if e.type == "command_finished"]
+    return [str(execution["id"]) for execution in finished if isinstance(execution, dict)]
+
+
+def find_output(store: EventStore, investigation_id: str, asked: str) -> str:
+    """The id of the output that is meant. An experiment that shares the run of another has no output
+    of its own, so its id stands for that of the run. An id without a command means the last one, which
+    is the one that decided. Returns what was asked for if nothing fits."""
+    names = output_names(store, investigation_id)
+    if asked in names:
+        return asked
+    owner, _, command = asked.partition("-")
+    for event in store.events(investigation_id):
+        if event.type == "experiment_completed":
+            result = event.data["result"]
+            if isinstance(result, dict) and result["experiment_id"] == owner and result["duplicate_of"]:
+                owner = str(result["duplicate_of"])
+    if f"{owner}-{command}" in names:
+        return f"{owner}-{command}"
+    of_owner = [name for name in names if name.startswith(f"{owner}-")]
+    return of_owner[-1] if of_owner else asked
 
 
 def read_investigation(store: EventStore, investigation_id: str) -> Investigation:
@@ -203,6 +269,8 @@ def read_investigation(store: EventStore, investigation_id: str) -> Investigatio
                 fields["baseline"] = data["baseline"]
             case "verification_finished":
                 run["result"] = data["result"]
+            case "repair_ended":
+                fields |= {"repair_outcome": data["repair_outcome"], "repairer": data["usage"]}
             case "repairs_stopped":
                 fields["repairs_note"] = data["reason"]
             case "runs_compared":

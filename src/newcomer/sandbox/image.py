@@ -9,9 +9,13 @@ async def ensure_image(log: Callable[[str], None]) -> str:
     """Returns the sandbox image's tag. Builds what a sandbox needs if it doesn't exist yet."""
     await docker_ok("version", "--format", "{{.Server.Version}}")
     await _build_if_missing(firewall_tag(), "firewall.Dockerfile", log)
-    tag = _tag("newcomer-sandbox", "Dockerfile")
+    tag = sandbox_tag()
     await _build_if_missing(tag, "Dockerfile", log)
     return tag
+
+
+def sandbox_tag() -> str:
+    return _tag("newcomer-sandbox", "Dockerfile")
 
 
 def firewall_tag() -> str:

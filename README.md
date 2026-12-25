@@ -1,11 +1,21 @@
 # Newcomer
 
-Newcomer tests whether a new user can get your project running using only its
-README. It copies your repo into a fresh Docker container, where an AI agent
-follows the README and reports where it gets stuck.
+Newcomer runs your project in fresh Docker containers, with an AI model on your own computer. It does two things:
 
-> **Early development.** Newcomer can test a README with a local AI model and
-> report the result. It can't fix a README yet, and it isn't on PyPI yet.
+- **Investigate a failing command.** It reproduces the failure, tests competing explanations in separate
+  containers, and tries to write a patch. The patch is checked from scratch, and you apply it yourself.
+- **Test a README.** An agent follows it like a new user, and reports where it gets stuck.
+
+> **This is a Developer Preview (alpha). Finding causes and writing repairs without a person is experimental and
+> fails more often than it works.** In single runs on eight failures of public projects, it wrote three right patches and
+> one wrong one, and none of them reached "Repair verified". Read every patch before you use it. See
+> [all results](https://github.com/sherawatkamal/Newcomer/blob/main/docs/investigate-evaluation.md), including the failures.
+
+| Part | State |
+|---|---|
+| Reproduce a failure, run your own experiments, verify your own repair | Usable. Needs no model |
+| Let the model find the cause (`--diagnose`) and repair it (`--fix`) | **Experimental** |
+| Test a README | Usable, tried mainly on small sample projects. It can't fix a README yet |
 
 ## Requirements
 
@@ -15,7 +25,19 @@ follows the README and reports where it gets stuck.
 - Git
 - [Ollama](https://ollama.com), installed and running, with a model that can use
   tools. The default is `qwen3.5:9b`, a download of about 8 GB. It needs about
-  8 GB of free memory, on top of what Docker uses.
+  8 GB of free memory, on top of what Docker uses. Without a model, only the parts that
+  need none work.
+
+It isn't on PyPI yet, so get the source:
+
+```sh
+git clone https://github.com/sherawatkamal/Newcomer.git newcomer
+cd newcomer
+uv run newcomer doctor
+```
+
+`doctor` checks all of the above, and says what to do about what is missing. It installs and
+changes nothing.
 
 ## Test a README
 
@@ -82,8 +104,17 @@ uv run newcomer path/to/repo --run "ls -la"
 
 ## Investigate a failing command
 
-> **Being built.** It can reproduce a failure, look for the cause, and verify your repair, but it
-> can't come up with a repair yet.
+> **Experimental with `--diagnose` and `--fix`.** They were only tried on small and medium projects, with a small model.
+
+```sh
+uv run newcomer investigate path/to/repo --command "npm test" --fix
+```
+
+This reproduces the failure, finds the cause, writes a patch, and verifies that patch from scratch.
+Your files are never changed: you get a patch to read and apply yourself. You can also run each
+part alone, as described below.
+
+### Reproduce a failure
 
 ```sh
 uv run newcomer investigate path/to/repo --command "npm test" --expect "503 !== 500"
@@ -112,8 +143,44 @@ get the likely cause, the experiments behind it, and what was ruled out.
 
 "A change confirms it" means that a change made the failure go away as predicted. It doesn't prove
 that this is the only cause, and the model's explanation can still be wrong, so read it
-critically. To limit the work, use `--max-rounds`, `--max-experiments` and `--max-minutes`. To
-choose another Ollama model, pass `--model`.
+critically. To limit the work, use `--max-rounds`, `--max-experiments`, `--max-observations`,
+`--max-tokens` and `--max-minutes`. To choose another Ollama model, pass `--model`.
+
+### Let it write the repair too
+
+`--fix` does the same and goes on. If the change that worked only edited files, that change
+becomes the patch. If it installed another version or set a variable in the container, the model
+writes a lasting change instead, for example to `requirements.txt`. Every patch is verified as
+described under "Verify a repair". If one is rejected, the model sees why and tries again, up to
+`--max-repairs` times (default 3).
+
+The report shows how far it got: reproduced, cause supported, cause confirmed by a change, repair
+proposed, failure gone, and what worked before still works. Only if all of that holds is it "Repair
+verified", with exit code 0. If the last point can't be shown test by test, the exit code is 3, and **the patch
+may still be wrong**: your command passes, but the program may now do the wrong thing without an
+error. In our own evaluations, three of ten accepted patches were like that. If no repair is accepted,
+you still get the diagnosis, with exit code 1.
+
+**Expect it to fail often.** With the small local model, single runs on eight failures of public projects gave three
+right patches, one wrong one and four without a patch. None was "Repair verified". See the
+[evaluations](https://github.com/sherawatkamal/Newcomer/blob/main/docs/investigate-evaluation.md), and [three example runs](https://github.com/sherawatkamal/Newcomer/blob/main/docs/demos/README.md).
+
+### Say what the program should do
+
+`--accept` adds a check of the behavior you expect. It must succeed with the repair, also if it
+fails now. For example, for a cache that should keep values for 15 minutes:
+
+```sh
+uv run newcomer investigate path/to/repo --command "node src/main.js" --fix \
+  --accept "node -e 'require(\"assert\").equal(require(\"./config/default.json\").cacheSeconds, 900)'"
+```
+
+The check is fixed before the investigation starts. The model sees it only if it fails, together with
+its output, and a file that only this command names can't be changed by a repair. `--check` is something
+else: a command that must *still* work, so one that already fails counts for nothing.
+
+It can't add new files, and it can't rebuild a lockfile. The Python or Node version that the setup uses
+stays fixed, so it looks for a change to the code instead.
 
 ### Test your explanations
 
@@ -172,24 +239,29 @@ uv run newcomer investigate path/to/repo --command "npm test" --repairs repairs.
 
 Newcomer turns the edits into a Git patch and applies it to a fresh copy in a new container.
 There it installs everything again, runs your command and the project's tests, and compares each
-test with a run without the patch. `--check` adds a command that must keep working. Your own files
-are never changed: `git apply` the saved patch yourself.
+test with a run without the patch. `--check` adds a command that must keep working, and `--accept` one
+that must succeed whatever it did before. Your own files are never changed: `git apply` the saved patch yourself.
 
 | Verdict | Exit code | |
 |---|---|---|
-| `verified` | 0 | The failure is gone, and what passed before still passes |
-| `verified_without_regression_tests` | 3 | The failure is gone, but no test could show if something else broke |
-| `rejected` | 1 | It still fails, breaks something, or touches tests, their settings or CI files |
+| `verified` | 0 | The failure is gone, and every test that passed before still passes, compared by name |
+| `target_resolved` | 3 | The failure is gone, but it wasn't shown test by test that nothing else broke. Needs your review |
+| `rejected` | 1 | It still fails, breaks something, fails an `--accept` check, or touches tests, their settings or CI files |
 | `inconclusive` | 5 | Not enough evidence |
 | `error` | 2 | The check itself failed |
 
-Tests are compared by name for pytest and `node --test`, by number for `unittest`, and by exit
-code for anything else. "Verified" doesn't mean proven correct: tests can miss mistakes, so read
-the patch. It is saved unchanged in `~/.newcomer/patches/`, and you get a warning if it seems to
-contain a secret.
+**`verified` needs the name and result of every test, from every test command.** Newcomer can read them for pytest,
+`node --test` and Mocha. For `unittest` it gets only numbers, and for other programs, such as Jest or a
+linter, only an exit code. That is enough to reject a repair that breaks something, but not to call it
+verified, so the result is at most `target_resolved`. The same holds if names are missing or the output
+was cut. The report shows what was compared.
+
+"Verified" doesn't mean proven correct: tests can miss mistakes, so read the patch. It is saved unchanged
+in `~/.newcomer/patches/`, and you get a warning if it seems to contain a secret.
 
 The results and the output of the commands are saved on your computer, in
-`~/.newcomer/investigations.db`. `--show` with an investigation's ID shows one again.
+`~/.newcomer/investigations.db`. `--list` lists them, and `--show` with an investigation's ID shows one
+again. Other programs can use both with `--json`: see [the interfaces](https://github.com/sherawatkamal/Newcomer/blob/main/docs/investigate-interfaces.md).
 
 ## Safety
 
@@ -202,5 +274,18 @@ Code in the repo could use that to send data out. It can't reach your computer's
 own services or your local network. Containers are not a perfect boundary, so
 don't run code you believe is hostile.
 
-The README and the output of the project's commands are sent to the model. Only
-models on your own computer are supported so far, so they stay there.
+The README, the output of the project's commands and, with `investigate`, parts of the
+code are sent to the model. Newcomer only talks to a model server on your own computer, and refuses
+models that Ollama says run in its cloud. It can't check what that server does after that. To turn
+off [Ollama's cloud features](https://docs.ollama.com/faq#how-do-i-disable-ollama-cloud-features) altogether,
+start Ollama with `OLLAMA_NO_CLOUD=1`, or put `{"disable_ollama_cloud": true}` in
+`~/.ollama/server.json`, and restart it.
+
+To report a security problem, see [SECURITY.md](https://github.com/sherawatkamal/Newcomer/blob/main/SECURITY.md).
+
+## Contributing and license
+
+See [CONTRIBUTING.md](https://github.com/sherawatkamal/Newcomer/blob/main/CONTRIBUTING.md) and the [changes](https://github.com/sherawatkamal/Newcomer/blob/main/CHANGELOG.md).
+
+Newcomer is under the [Apache License 2.0](https://github.com/sherawatkamal/Newcomer/blob/main/LICENSE). The repository also contains parts of public projects that it was
+tried on, under [their own licenses](https://github.com/sherawatkamal/Newcomer/blob/main/THIRD_PARTY_NOTICES.md).

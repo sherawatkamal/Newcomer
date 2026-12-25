@@ -194,9 +194,9 @@ def test_what_worked_in_an_experiment_must_also_work_from_scratch(tmp_path: Path
     assert only_moved.verdict == "rejected"
     assert "The original failure is still there" in only_moved.reason
     assert no_such_version.verdict == "rejected" and "fails with the patch" in no_such_version.reason
-    assert right.verdict == "verified_without_regression_tests" and case.code == 3
+    assert right.verdict == "target_resolved" and case.code == 3
     assert right.environment_differences == ("six: none -> 1.17.0",)
-    assert statuses(found) == ["repair_verified"]
+    assert statuses(found) == ["target_resolved"], "no test showed that the rest still works"
 
 
 def test_exit_code_0_does_not_outweigh_the_error_in_the_output(tmp_path: Path) -> None:
@@ -223,7 +223,7 @@ def test_a_regression_command_without_test_names(tmp_path: Path) -> None:
     ]
     case = with_repairs(repo, "python app.py", repairs, "--no-setup", "--check", "python app.py x")
     good, bad = verdicts(case.finish())
-    assert (good.verdict, bad.verdict, case.code) == ("verified", "rejected", 0)
+    assert (good.verdict, bad.verdict, case.code) == ("target_resolved", "rejected", 3)
     assert "Only its exit code could be compared." in good.limits
     assert "It passed before, and now fails with code 1" in bad.reason
 
@@ -261,3 +261,34 @@ def test_a_saved_patch_that_was_altered_is_not_used(tmp_path: Path, monkeypatch:
     assert result.verdict == "error" and "no longer the one that was made" in result.reason
     assert result.patch_sha256 == ""
     assert not any(container_exists(name) for name in names)
+
+
+MOCHA_PROJECT = {
+    "package.json": '{"name": "sums", "version": "1.0.0", "private": true, "scripts": {"test": "mocha"},\n'
+    ' "devDependencies": {"mocha": "11.7.0"}}\n',
+    "sums.js": "exports.add = (a, b) => a - b;\nexports.twice = (a) => 2 * a;\n",
+    "main.js": "if (require('./sums').add(1, 2) !== 3) throw new Error('wrong sum');\n",
+    "test/sums.js": "const assert = require('assert'), sums = require('../sums');\n"
+    "describe('sums', () => {\n"
+    "  it('adds', () => assert.equal(sums.add(1, 2), 3));\n"
+    "  it('doubles', () => assert.equal(sums.twice(4), 8));\n"
+    "  it('has never worked', () => assert.equal(1, 2));\n"
+    "});\n",
+}
+
+
+def test_mocha_tests_are_compared_by_name(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "sums", MOCHA_PROJECT)
+    right = edit("sums.js", "a - b", "a + b")
+    repairs = [[right, edit("sums.js", "2 * a", "3 * a")], [right]]
+    npm = ("--setup", "npm install --no-audit --no-fund", "--memory", "900")
+    case = with_repairs(repo, "node main.js", repairs, *npm)
+    breaks, good = verdicts(case.finish())
+    assert breaks.verdict == "rejected" and "sums > doubles: passed before, now failed" in breaks.reason
+    assert (good.verdict, case.code) == ("verified", 0), good.reason
+    assert good.suites[-1].still_failing == ("sums > has never worked",)
+
+    dots = with_repairs(repo, "node main.js", [[right]], *npm, "--check", "npx mocha --reporter dot")
+    (unnamed,) = verdicts(dots.finish())
+    assert (unnamed.verdict, dots.code) == ("target_resolved", 3)
+    assert "can't be compared one by one" in unnamed.reason

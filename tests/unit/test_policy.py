@@ -148,6 +148,7 @@ def check(
     *,
     after: bool = True,
     observing: bool = False,
+    already: dict[str, FileInContainer | None] | None = None,
     usual: str = "",
 ) -> list[Violation]:
     async def look_at(path: str) -> FileInContainer | None:
@@ -160,6 +161,7 @@ def check(
             look_at,
             when="after_target" if after else "before_target",
             observing=observing,
+            already=already,
             usual=usual.split("|"),
         )
     )
@@ -212,6 +214,11 @@ def test_an_observation_may_not_change_the_project() -> None:
     assert check("C app.py", observing=True)
     assert check("D conf", observing=True)
     assert not check("A notes.txt", observing=True)
+    # What its own changes did is no reason to refuse it, but what its command did is.
+    before: dict[str, FileInContainer | None] = {"app.py": FileInContainer("file", b"changed")}
+    same, other = ({"/work/repo/app.py": FileInContainer("file", c)} for c in (b"changed", b"again"))
+    assert not check("C app.py", same, observing=True, already=before)
+    assert check("C app.py", other, observing=True, already=before)
 
 
 def test_changes_that_can_not_all_be_read_are_not_trusted() -> None:

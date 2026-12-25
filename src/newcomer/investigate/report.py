@@ -1,6 +1,7 @@
 """Shows an investigation in the terminal. Everything comes from the saved events."""
 
 import json
+import shlex
 import textwrap
 from collections.abc import Iterator
 from pathlib import Path
@@ -11,15 +12,20 @@ from newcomer.investigate.schemas import (
     DiagnosisOutcome,
     Event,
     ExperimentState,
+    FinalOutcome,
+    HypothesisState,
     Investigation,
+    Listed,
     Observe,
     Outcome,
+    RepairEnd,
     RepairState,
     SuiteRun,
     Verdict,
     VerificationResult,
 )
-from newcomer.investigate.store import EventStore
+from newcomer.investigate.store import EventStore, read_investigation
+from newcomer.redact import safe
 
 HEADLINES: dict[Outcome, str] = {
     "reproduced": "Reproduced",
@@ -47,7 +53,10 @@ EXIT_CODES: dict[Outcome, int] = {
 }
 VERDICTS: dict[Verdict, tuple[str, int]] = {
     "verified": ("Repair verified", 0),
-    "verified_without_regression_tests": ("Repair verified, but without regression tests", 3),
+    "target_resolved": (
+        "The failing command passes with this patch, but the patch may still be wrong: review it",
+        3,
+    ),
     "error": ("Verification failed to run", 2),
     "inconclusive": ("Repair not decided", 5),
     "rejected": ("Repair rejected", 1),
@@ -63,16 +72,32 @@ DIAGNOSES: dict[DiagnosisOutcome, tuple[str, int]] = {
     "error": ("The investigation broke", 2),
     "cancelled": ("Cancelled", 130),
 }
+REPAIR_CODES: dict[RepairEnd, int] = {"cancelled": 130, "error": 2}
+"""Without an accepted patch, if a model looked for one. Everything else is 1: the failure is still there."""
+OLDER_RULE = (
+    "Note: this was judged by an older rule. Its tests were compared only by number or by exit code, which "
+    "today gives target resolved, not verified."
+)
 MAX_TESTS = 5
+MAX_PATCH_LINES = 60
 
 
 def exit_code(investigation: Investigation) -> int:
     assert investigation.conclusion
+    if _no_repair(investigation):
+        assert investigation.repair_outcome
+        return REPAIR_CODES.get(investigation.repair_outcome.outcome, 1)
     if best := _best(investigation):
         return VERDICTS[best.verdict][1]
     if investigation.diagnosis and investigation.conclusion.outcome == "reproduced":
         return DIAGNOSES[investigation.diagnosis.outcome][1]
     return EXIT_CODES[investigation.conclusion.outcome]
+
+
+def _no_repair(investigation: Investigation) -> bool:
+    """A model looked for a repair, and none was accepted."""
+    ended = investigation.repair_outcome
+    return bool(ended and ended.outcome not in ("verified", "target_resolved", "not_started"))
 
 
 def _best(investigation: Investigation) -> VerificationResult | None:
@@ -82,21 +107,100 @@ def _best(investigation: Investigation) -> VerificationResult | None:
     return min(results, key=lambda result: list(VERDICTS).index(result.verdict), default=None)
 
 
+def final_outcome(investigation: Investigation) -> FinalOutcome:
+    """What the headline, the exit code and the JSON all say."""
+    conclusion, diagnosis = investigation.conclusion, investigation.diagnosis
+    if not conclusion:
+        return FinalOutcome(
+            result="unfinished",
+            verified=False,
+            needs_review=False,
+            headline="Not finished: it is still running, or it was killed.",
+            reason="",
+            exit_code=None,
+        )
+    result: str = conclusion.outcome
+    headline, reason = HEADLINES[conclusion.outcome], conclusion.reason
+    accepted = note = ""
+    if diagnosis and conclusion.outcome == "reproduced":
+        result, headline, reason = diagnosis.outcome, DIAGNOSES[diagnosis.outcome][0], diagnosis.reason
+    if _no_repair(investigation):
+        assert investigation.repair_outcome
+        result, reason = investigation.repair_outcome.outcome, investigation.repair_outcome.reason
+        headline = "Cause found, but no repair was verified"
+    elif best := _best(investigation):
+        which = f" ({best.candidate_id})" if len(investigation.repairs) > 1 else ""
+        result, headline, reason = best.verdict, f"{VERDICTS[best.verdict][0]}{which}", best.reason
+        accepted = best.candidate_id if best.verdict in ("verified", "target_resolved") else ""
+        note = OLDER_RULE if best.verdict == "verified" and not _by_todays_rule(best) else ""
+    return FinalOutcome(
+        result=result,
+        verified=result == "verified",
+        needs_review=result == "target_resolved",
+        headline=headline,
+        reason=reason,
+        exit_code=exit_code(investigation),
+        candidate_id=accepted,
+        note=note,
+    )
+
+
+def _by_todays_rule(result: VerificationResult) -> bool:
+    """Whether tests were compared by name. What is saved stays as it was judged."""
+    return all(
+        "tests" == suite.before.level == suite.after.level
+        for suite in result.suites
+        if suite.result == "kept" or suite.before.level == "exit_code"
+    )
+
+
+def _in_part(investigation: Investigation) -> bool:
+    """Whether the accepted repair has evidence that the rest still works, but not all of it."""
+    best = _best(investigation)
+    return bool(best and any(suite.result in ("kept", "unproven") for suite in best.suites))
+
+
+def history(store: EventStore) -> list[Listed]:
+    """All saved investigations, the newest first."""
+    listed = []
+    for name in store.ids():
+        one = read_investigation(store, name)
+        ended = final_outcome(one)
+        listed.append(
+            Listed(
+                id=one.id,
+                created_at=one.created_at,
+                repo=one.repo,
+                command=one.contract.command if one.contract else "",
+                result=ended.result,
+                verified=ended.verified,
+            )
+        )
+    return listed
+
+
+def render_history(listed: list[Listed]) -> str:
+    if not listed:
+        return "No investigations are saved here.\n"
+    lines = [
+        f"{one.id}  {one.result.replace('_', ' '):<24}{one.repo}: {textwrap.shorten(one.command, 60)}"
+        for one in listed
+    ]
+    return "\n".join([*lines, ""])
+
+
 def render_terminal(
     investigation: Investigation, width: int = 80, *, options: str = "", patches: Path | None = None
 ) -> str:
     """`patches` is the folder with the saved patches."""
-    conclusion = investigation.conclusion
-    title = "Not finished: it is still running, or it was killed."
-    if conclusion:
-        title = f"{HEADLINES[conclusion.outcome]}. {conclusion.reason}"
-    diagnosis = investigation.diagnosis
-    if diagnosis and conclusion and conclusion.outcome == "reproduced":
-        title = f"{DIAGNOSES[diagnosis.outcome][0]}. {diagnosis.reason}"
-    if best := _best(investigation):
-        which = f" ({best.candidate_id})" if len(investigation.repairs) > 1 else ""
-        title = f"{VERDICTS[best.verdict][0]}{which}. {best.reason}"
+    conclusion, diagnosis = investigation.conclusion, investigation.diagnosis
+    ended = final_outcome(investigation)
+    title = f"{ended.headline}. {ended.reason}" if ended.reason else ended.headline
     lines = ["", *textwrap.wrap(title, max(40, width - 1)), ""]
+    if ended.note:
+        lines += [*textwrap.wrap(ended.note, max(40, width - 1)), ""]
+    if investigation.repair_outcome:
+        lines += [*_stages(investigation, width), ""]
 
     def add(label: str, text: str, most: int = 4) -> None:
         room = max(30, width - 14)
@@ -165,11 +269,17 @@ def render_terminal(
     for repair in investigation.repairs:
         lines.append("")
         add(repair.candidate.id, repair.candidate.proposal.explanation)
+        if source := _SOURCES[repair.candidate.source]:
+            add("", f"{source} {repair.candidate.based_on}".strip())
         for label, text in _repair(repair, patches):
             if label == "Patch":
                 lines.append(f"  {label:<11}{text}")  # in one piece, so that it can be copied
             else:
                 add(label, text)
+    if (usage := investigation.repairer) and usage.turns:
+        lines.append("")
+        add("Repairer", _usage(usage))
+    lines += _patch_text(investigation, patches)
     if limits := _all_limits(investigation):
         lines.append("")
         for number, limit in enumerate(limits):
@@ -203,11 +313,96 @@ def _all_limits(investigation: Investigation) -> list[str]:
     return list(dict.fromkeys(limits))
 
 
+_SOURCES = {
+    "given": "",
+    "experiment": "The edits of an experiment, unchanged and without asking the model:",
+    "model": "Written by the model, based on",
+}
+
+
+def _stages(investigation: Investigation, width: int) -> Iterator[str]:
+    """How far it got. Each stage needs evidence of its own, so none stands for another."""
+    ended, diagnosis = investigation.repair_outcome, investigation.diagnosis
+    assert ended
+    validated = [s.hypothesis.id for s in investigation.hypotheses if _was_validated(investigation, s)]
+    which = f" ({', '.join(validated)})" if validated else ""
+    proposed = len(investigation.repairs)
+    resolved = ended.outcome in ("verified", "target_resolved")
+    verified = ended.outcome == "verified"
+    unknown = ""
+    if resolved and not verified:
+        partly = "shown only in part: see Before/now below"
+        unknown = f" ({partly if _in_part(investigation) else 'nothing that passed before could show it'})"
+    contract = investigation.contract
+    checks = len(contract.acceptance) if contract else 0
+    supported = bool(diagnosis and diagnosis.outcome in ("intervention_validated", "evidence_supported"))
+    for reached, what in (
+        (True, f"Failure reproduced in {len(investigation.runs)} new containers"),
+        (supported, "Diagnosis supported by experiments"),
+        (bool(validated), f"Cause confirmed by a change that removed the failure{which}"),
+        (bool(proposed), f"Repairs proposed: {proposed}"),
+        (resolved, "Failure gone in another new container, with the saved patch"),
+        (verified, f"What worked before still works{unknown}"),
+        (
+            bool(resolved and checks),
+            f"Your checks of the behavior pass: {checks}"
+            if checks
+            else "No checks of the behavior (--accept)",
+        ),
+    ):
+        mark = f"  [{'x' if reached else ' '}] "
+        yield from textwrap.wrap(what, max(40, width - 1), initial_indent=mark, subsequent_indent=" " * 6)
+
+
+def _was_validated(investigation: Investigation, state: HypothesisState) -> bool:
+    """Also if a repair has since given it another status."""
+    return any(
+        one.result and (one.result.outcome, one.result.prediction) == ("target_passes", "met")
+        for one in investigation.experiments
+        if one.experiment.proposal.hypothesis_id == state.hypothesis.id
+    )
+
+
+def _patch_text(investigation: Investigation, patches: Path | None) -> list[str]:
+    """The accepted patch itself, so that it can be read before it is used."""
+    ended = investigation.repair_outcome
+    state = next((r for r in investigation.repairs if ended and r.candidate.id == ended.candidate_id), None)
+    if not state or not state.patch or not patches or not (patches / state.patch.file).is_file():
+        return []
+    file = patches / state.patch.file
+    shown = str(safe(file.read_text("utf-8", "replace"))).rstrip("\n").split("\n")
+    more = [f"[... {len(shown) - MAX_PATCH_LINES} more lines]"] if len(shown) > MAX_PATCH_LINES else []
+    text = [f"    {line}".rstrip() for line in [*shown[:MAX_PATCH_LINES], *more]]
+    use = f"  Your files were not changed. After reading it: git apply {shlex.quote(str(file))}"
+    warning = textwrap.wrap(_review(investigation), 74, initial_indent="  ", subsequent_indent="  ")
+    return ["", *warning, "", "  The patch:", "", *text, "", use]
+
+
+def _review(investigation: Investigation) -> str:
+    """What the checks can't say about an accepted patch. Seen before the patch, not after it."""
+    ended, contract = investigation.repair_outcome, investigation.contract
+    checks = bool(contract and contract.acceptance)
+    more = "" if checks else " To have the behavior that you expect checked as well, use --accept."
+    if ended and ended.outcome == "target_resolved":
+        shown = "only part of the evidence shows" if _in_part(investigation) else "nothing showed"
+        return (
+            f"NEEDS YOUR REVIEW. The failing command passes, but {shown} that the rest still works. "
+            f"The patch may make the program do the wrong thing without an error.{more}"
+        )
+    return f"Please review it: tests can miss a mistake.{more}"
+
+
 def _usage(usage: AgentUsage) -> str:
+    rounds = f"{usage.rounds} rounds, " if usage.rounds else ""
+    if usage.interventions or usage.observations:
+        rounds = (
+            f"{usage.interventions} changes in {usage.rounds} rounds, {usage.observations} observations, "
+        )
+    retries = f"{usage.retries} retries after server errors, " if usage.retries else ""
     return (
-        f"{usage.model.get('model', 'unknown model')}: {usage.turns} replies, {usage.rounds} rounds, "
-        f"{usage.refused_calls} refused calls, {usage.input_tokens} tokens read and {usage.output_tokens} "
-        f"written, {usage.model_seconds:.0f} of {usage.seconds:.0f} s in the model"
+        f"{usage.model.get('model', 'unknown model')}: {usage.turns} replies, {rounds}"
+        f"{retries}{usage.refused_calls} refused calls, {usage.input_tokens} tokens read and "
+        f"{usage.output_tokens} written, {usage.model_seconds:.0f} of {usage.seconds:.0f} s in the model"
     )
 
 
@@ -222,9 +417,11 @@ def _repair(state: RepairState, patches: Path | None) -> Iterator[tuple[str, str
         yield "", "-> unfinished"
         return
     yield "", f"-> {result.verdict.replace('_', ' ')}. {result.reason}"
-    marks = {"passed": "ok", "failed": "FAILED", "unclear": "unclear", "unavailable": "none"}
+    marks = {"passed": "ok", "failed": "FAILED", "unclear": "unclear", "unavailable": "not shown"}
     for check in result.checks:
-        label = {"environment": "versions", "regression": "tests"}.get(check.name, check.name)
+        label = {"environment": "versions", "regression": "tests", "acceptance": "behavior"}.get(
+            check.name, check.name
+        )
         yield f"  {label}", f"{marks[check.result]}. {check.detail}"
     for suite in result.suites:
         yield "Before/now", f"{suite.command}: {_counts(suite.before)} -> {_counts(suite.after)}"
@@ -247,7 +444,8 @@ def _counts(suite: SuiteRun) -> str:
 def _experiment(state: ExperimentState) -> str:
     proposal, result = state.experiment.proposal, state.result
     if isinstance(proposal.action, Observe):
-        what = f"look: {proposal.action.command}"
+        after = f" with the changes of {proposal.builds_on}" if proposal.builds_on else ""
+        what = f"look{after}: {proposal.action.command}"
     else:
         what = "; ".join(describe_change(change) for change in proposal.action.changes)
         if proposal.builds_on:
@@ -287,14 +485,27 @@ def _describe(event: Event) -> str:
             return f"{run}{file}, {str(sha256)[:12]}"
         case "patch_applied", {"sha256": sha256}:
             return f"{run}{str(sha256)[:12]}"
-        case "target_checked" | "regression_checked", {"check": {"result": result, "detail": detail}}:
+        case "target_checked" | "regression_checked" | "acceptance_checked", {
+            "check": {"result": result, "detail": detail}
+        }:
             return f"{run}{result}. {detail}"
         case "verification_finished", {"result": {"verdict": verdict, "seconds": seconds}}:
             return f"{run}{verdict}, {seconds} s"
         case "baseline_failed" | "repairs_stopped", {"reason": reason}:
             return str(reason)
+        case "repair_started", {"hypothesis": of, "based_on": based_on, "reuses_edits": reuses}:
+            how = "its edits are the patch" if reuses else "the model writes the patch"
+            return f"{of}, {based_on or 'no experiment'}: {how}"
+        case "repair_retried", {"after": after, "verdict": verdict}:
+            return f"after {after}: {verdict}"
+        case "repair_ended", {"repair_outcome": {"outcome": outcome, "reason": reason}}:
+            return f"{outcome}. {reason}"
         case "model_requested", {"turn": turn}:
             return f"reply {turn}"
+        case "model_retried", {"turn": turn, "retry": number, "most": most, "reason": reason}:
+            return f"reply {turn}, retry {number} of {most}: {reason}"
+        case "model_failed", {"turn": turn, "attempts": attempts, "reason": reason}:
+            return f"reply {turn}, after {attempts} attempts: {reason}"
         case "model_replied", {"turn": turn, "calls": calls, "seconds": seconds}:
             names = [str(c["name"]) for c in calls if isinstance(c, dict)] if isinstance(calls, list) else []
             return f"reply {turn}: {', '.join(names) or 'no tool call'}, {seconds} s"
@@ -352,8 +563,9 @@ def _describe(event: Event) -> str:
     return run + str(next((data[key] for key in keys if key in data), ""))
 
 
-def to_json(store: EventStore, investigation: Investigation) -> str:
-    """Everything, for other programs: the records, the events, and all saved outputs."""
+def to_json(store: EventStore, investigation: Investigation, patches: Path | None = None) -> str:
+    """Everything, for other programs: the outcome, the records, the events, the patches as text, and all
+    saved outputs. The patches are redacted here. The files themselves are not."""
     outputs = {
         name: store.output(investigation.id, name)
         for event in store.events(investigation.id)
@@ -364,8 +576,14 @@ def to_json(store: EventStore, investigation: Investigation) -> str:
     return json.dumps(
         {
             "schema_version": 1,
+            "outcome": final_outcome(investigation).model_dump(mode="json"),
             "investigation": investigation.model_dump(mode="json"),
             "events": [event.model_dump(mode="json") for event in store.events(investigation.id)],
+            "patches": {
+                state.candidate.id: str(safe((patches / state.patch.file).read_text("utf-8", "replace")))
+                for state in investigation.repairs
+                if patches and state.patch and (patches / state.patch.file).is_file()
+            },
             "outputs": outputs,
         },
         indent=2,

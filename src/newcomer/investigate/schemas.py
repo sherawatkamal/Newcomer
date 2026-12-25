@@ -57,12 +57,15 @@ class ReproductionSpec(Record):
     command: str
     expected_error: str = ""
     regression: tuple[str, ...] = ()
+    acceptance: tuple[str, ...] = ()
+    """Checks of the behavior that the user expects. Each must succeed with a repair, also if it failed
+    before. Only the user can give them, and no agent sees them before one has rejected a repair."""
     folder: str = "."
     """Where every command starts, relative to the root of the repo."""
     timeout_seconds: float = Field(gt=0)
     """For each command."""
 
-    @field_validator("setup", "regression")
+    @field_validator("setup", "regression", "acceptance")
     @classmethod
     def _no_empty_commands(cls, commands: tuple[str, ...]) -> tuple[str, ...]:
         for command in commands:
@@ -86,8 +89,10 @@ class ReproductionSpec(Record):
 
     @property
     def sha256(self) -> str:
-        text = json.dumps(self.model_dump(mode="json"), sort_keys=True)
-        return hashlib.sha256(text.encode()).hexdigest()
+        fields = self.model_dump(mode="json")
+        if not self.acceptance:
+            del fields["acceptance"]  # so that contracts from before it existed keep their hash
+        return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
 # --- Evidence ---
@@ -107,7 +112,7 @@ class Execution(Record):
     """One command, run once."""
 
     id: str
-    role: Literal["setup", "target", "regression", "intervention", "observation"]
+    role: Literal["setup", "target", "regression", "acceptance", "intervention", "observation"]
     command: str
     exit_code: int | None
     """None if it was stopped because it took too long."""
@@ -231,10 +236,16 @@ Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,40}$")]
 Text = Annotated[str, Field(min_length=1, max_length=2000)]
 
 HypothesisStatus = Literal[
-    "proposed", "supported", "weakened", "refuted", "intervention_validated", "repair_verified"
+    "proposed",
+    "supported",
+    "weakened",
+    "refuted",
+    "intervention_validated",
+    "target_resolved",
+    "repair_verified",
 ]
-"""See the table in the plan. Only the verifier (verify.py) may give repair_verified. Nothing gives
-refuted any more: it is here for older investigations."""
+"""See the table in the plan. Only the verifier (verify.py) may give target_resolved or
+repair_verified. Nothing gives refuted any more: it is here for older investigations."""
 
 
 class Hypothesis(Record):
@@ -299,6 +310,8 @@ class Observe(Record):
 
     kind: Literal["observe"] = "observe"
     command: str = Field(min_length=1, max_length=10_000, pattern=r"^[^\x00]*\S[^\x00]*$")
+    changes: tuple[Change, ...] = Field(default=(), max_length=10)
+    """Made first, to see what an earlier experiment's changes do. The command itself still only looks."""
 
 
 class Intervene(Record):
@@ -378,6 +391,9 @@ class ExperimentPlan(Record):
 
 class ExperimentBudget(Record):
     max_experiments: int = Field(default=12, gt=0)
+    """Those that change something."""
+    max_observations: int = Field(default=8, gt=0)
+    """Those that only look. They have their own limit, so that looking can't use up the changes."""
     command_seconds: float = Field(default=300, gt=0)
     """For each observation or change. The contract's own commands keep the contract's limit."""
     total_seconds: float = Field(default=1800, gt=0)
@@ -496,15 +512,28 @@ class Diagnosis(Record):
 
 class AgentBudget(Record):
     max_rounds: int = Field(default=6, gt=0)
-    """Rounds of experiments. Those of one round run at the same time."""
+    """Rounds that change something. Experiments of one round run at the same time. Those that only look
+    cost no round."""
     max_turns: int = Field(default=30, gt=0)
     """Replies of the model."""
+    max_tool_calls: int = Field(default=60, gt=0)
+    max_tokens: int = Field(default=250_000, gt=0)
+    """Read and written, all requests together."""
 
 
 class AgentUsage(Record):
     model: dict[str, JsonValue] = {}
     turns: int = 0
+    retries: int = 0
+    """Requests that were sent again because the model server failed. They count as replies in the limit.
+    What the failed ones cost is unknown, because the server doesn't say."""
+    tool_calls: int = 0
     rounds: int = 0
+    interventions: int = 0
+    """Experiments that ran and changed something. Records from before stage 5.1 don't have these."""
+    observations: int = 0
+    repeated: int = 0
+    """Experiments that shared the run of an earlier one, so nothing ran."""
     files_read: int = 0
     refused_calls: int = 0
     input_tokens: int = 0
@@ -533,6 +562,10 @@ class RepairPlan(Record):
     repairs: tuple[RepairProposal, ...] = Field(min_length=1, max_length=10)
 
 
+CandidateSource = Literal["given", "experiment", "model"]
+"""given: written by hand. experiment: the edits of an experiment, unchanged."""
+
+
 class RepairCandidate(Record):
     """A proposal, tied to the files and the contract it is for. Saved before anything of it runs."""
 
@@ -540,6 +573,36 @@ class RepairCandidate(Record):
     proposal: RepairProposal
     snapshot_sha256: str
     contract_sha256: str
+    source: CandidateSource = "given"
+    based_on: str = ""
+    """The experiment behind it."""
+
+
+class RepairBudget(Record):
+    max_attempts: int = Field(default=3, gt=0)
+    """Patches that are verified, whoever wrote them."""
+    max_turns: int = Field(default=20, gt=0)
+    """Replies of the model."""
+    max_tool_calls: int = Field(default=40, gt=0)
+    max_tokens: int = Field(default=250_000, gt=0)
+    total_seconds: float = Field(default=1800, gt=0)
+    """For the model and all verifications."""
+
+
+RepairEnd = Literal[
+    "verified", "target_resolved", "not_repaired", "not_started", "budget_exhausted", "cancelled", "error",
+]  # fmt: skip
+
+
+class RepairOutcome(Record):
+    """How the autonomous repair ended. Ours, from the verdicts."""
+
+    outcome: RepairEnd
+    """target_resolved: the failure is gone, but it wasn't shown in full that nothing else broke."""
+    reason: str
+    candidate_id: str = ""
+    """The accepted candidate."""
+    attempts: int = 0
 
 
 class Patch(Record):
@@ -581,6 +644,8 @@ class SuiteRun(Record):
     """With "counts", only failing tests, as far as the output names them."""
     problem: str = ""
     """Why it can't be used, such as too little memory."""
+    names_missing: str = ""
+    """Why the tests can't be told apart, although the runner names them."""
 
 
 class SuiteComparison(Record):
@@ -589,7 +654,9 @@ class SuiteComparison(Record):
     command: str
     before: SuiteRun
     after: SuiteRun
-    result: Literal["kept", "regressed", "unclear", "nothing_to_keep"]
+    result: Literal["kept", "regressed", "unclear", "nothing_to_keep", "unproven"]
+    """kept: every test by name. unproven: no regression was seen, but the tests couldn't be compared one by
+    one. Records from before that rule can have kept with only numbers or an exit code."""
     reason: str
     regressions: tuple[str, ...] = ()
     """Tests that passed before and don't now, or that fail and are new."""
@@ -603,6 +670,7 @@ class RegressionBaseline(Record):
 
     target: SuiteRun
     regression: tuple[SuiteRun, ...] = ()
+    acceptance: tuple[SuiteRun, ...] = ()
     fingerprint: Fingerprint
     environment: Environment
     limits: tuple[str, ...] = ()
@@ -611,14 +679,14 @@ class RegressionBaseline(Record):
 class Check(Record):
     """One condition of a verification."""
 
-    name: Literal["policy", "patch", "setup", "environment", "target", "regression"]
+    name: Literal["policy", "patch", "setup", "environment", "target", "regression", "acceptance"]
     result: Literal["passed", "failed", "unclear", "unavailable"]
     """unavailable: there is nothing to check it against."""
     detail: str
     execution_id: str = ""
 
 
-Verdict = Literal["verified", "verified_without_regression_tests", "rejected", "inconclusive", "error"]
+Verdict = Literal["verified", "target_resolved", "rejected", "inconclusive", "error"]
 
 
 class VerificationResult(Record):
@@ -658,6 +726,37 @@ class Event(Record):
     data: dict[str, JsonValue]
 
 
+class FinalOutcome(Record):
+    """The end of an investigation in one record, for programs that show it."""
+
+    result: str
+    """The outcome that decides: of the repair, or else of the diagnosis, or else of the reproduction.
+    "unfinished" if it still runs or was killed."""
+    verified: bool
+    """Only true if a repair is verified. target_resolved is not."""
+    needs_review: bool
+    """A patch was accepted that nothing showed to be free of side effects."""
+    headline: str
+    reason: str
+    exit_code: int | None
+    candidate_id: str = ""
+    """The accepted repair, if there is one."""
+    note: str = ""
+    """What to know about an older record: it was judged by the rules of its time, and isn't judged again."""
+
+
+class Listed(Record):
+    """One line of the history."""
+
+    id: str
+    created_at: datetime
+    repo: str
+    command: str = ""
+    result: str
+    """As in FinalOutcome."""
+    verified: bool = False
+
+
 class Investigation(Record):
     """Put together from the events, also when the investigation never finished."""
 
@@ -685,6 +784,9 @@ class Investigation(Record):
     """Both only if a model investigated."""
     baseline: RegressionBaseline | None = None
     repairs: tuple[RepairState, ...] = ()
+    repair_outcome: RepairOutcome | None = None
+    repairer: AgentUsage | None = None
+    """Both only if a repair was looked for autonomously. No tokens: no model was needed."""
     repairs_note: str = ""
     """Why no repair was verified, if there were some."""
     conclusion: Conclusion | None = None

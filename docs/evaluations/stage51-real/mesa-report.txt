@@ -1,0 +1,124 @@
+
+Cause not found within the limits. All 250000 tokens of the budget were used.
+
+  [x] Failure reproduced in 2 new containers
+  [ ] Diagnosis supported by experiments
+  [ ] Cause confirmed by a change that removed the failure
+  [ ] Repairs proposed: 0
+  [ ] Failure gone in another new container, with the saved patch
+  [ ] What worked before still works
+  [ ] Your checks of the behavior pass: 1
+
+  Command    python -c "import numpy as np; from mesa.experimental.scenarios
+             import Scenario; Scenario.from_ndarray(np.linspace(0.1, 0.9, 5),
+             ['density'], rng=42)"
+  Setup      python -m pip install -e . pytest pytest-mock
+  Expected   IndexError: tuple index out of range
+  Error      IndexError: tuple index out of range
+  At         mesa/experimental/scenarios/scenario.py:372, in from_ndarray
+  Run 1      failed, exit code 1
+  Run 2      failed, exit code 1
+  Ran on     Python 3.14.11, Debian GNU/Linux 13 (trixie), aarch64
+  Compared   same. The exit code, the errors, their messages and places are the
+             same.
+
+  Diagnosis  none
+  Agent      qwen3.5:9b: 29 replies, 2 changes in 2 rounds, 2 observations, 1
+             refused calls, 256428 tokens read and 4571 written, 197 of 252 s
+             in the model
+
+  H1         The user passes a 1D numpy array to from_ndarray, but the method
+             expects a 2D array with columns.
+             -> weakened. exp3 came out against the prediction. That speaks
+             against what was tried, not against every form of this hypothesis.
+    exp1     look: python -c "import numpy as np; arr = np.linspace(0.1, 0.9,
+             5); print('Shape:', arr.shape); print('arr[1]:', arr[1])" =>
+             observed, prediction met. The observation came out as predicted.
+    exp2     look: python -c "import numpy as np; arr = np.linspace(0.1, 0.9,
+             5).reshape(1, 5); print('Shape:', arr.shape); print('arr[1]:',
+             arr[1])" => insufficient evidence, prediction undecided. The
+             observation itself failed with exit code 1, which was not [...]
+    exp3     set experiments=np.linspace(0.1, 0.9, 5).reshape(1, 5) => original
+             failure, prediction contradicted. The original failure is still
+             there. The opposite was predicted.
+    exp4     edit mesa/experimental/scenarios/scenario.py: 'if
+             len(parameter_names) != experiments.shape[1]:' -> 'if
+             len(parameter_names) != experiments.shape[1] if [...]' =>
+             different failure, prediction undecided. It fails in another [...]
+    exp5     edit mesa/experimental/scenarios/scenario.py: 'if
+             len(parameter_names) != experiments.shape[1]:' -> 'if
+             len(parameter_names) != experiments.shape[1] if [...]' =>
+             duplicate, prediction undecided. exp4 already did this for [...]
+
+  H2         The from_ndarray method has a bug in how it handles the shape
+             check for 1D arrays.
+             -> proposed. No experiment has decided it.
+
+  H3         The numpy version installed (2.5.5) has a bug that affects array
+             shape handling.
+             -> proposed. No experiment has decided it.
+
+  Limits     An observation can support a hypothesis, but never prove a cause.
+             File checks compare the container before and after. They miss a
+             file that was changed and changed back, and don't judge changes
+             outside the repo, such as in an installed test runner.
+
+  Everything recorded: newcomer investigate --show inv-20261225-111924-10e272 --database ~/.newcomer/evaluations/stage51/real/real.db
+
+--- progress ---
+[newcomer] Loading qwen3.5:9b with a context window of 32768 tokens
+[newcomer] Investigation inv-20261225-111924-10e272
+[newcomer] Run 1: container newcomer-7f7fc5ebcdee started
+[newcomer] Run 2: container newcomer-252d168934db started
+[newcomer] Run 1: python -m pip install -e . pytest pytest-mock
+[newcomer] Run 2: python -m pip install -e . pytest pytest-mock
+[newcomer] Run 2: python -c "import numpy as np; from mesa.experimental.scenarios import Scenario; Scenario.from_ndarray(np.linspace(0.1, 0.9, 5), ['density'], rng=42)"
+[newcomer] Run 2: failed
+[newcomer] Run 1: python -c "import numpy as np; from mesa.experimental.scenarios import Scenario; Scenario.from_ndarray(np.linspace(0.1, 0.9, 5), ['density'], rng=42)"
+[newcomer] Run 1: failed
+[newcomer] Preparing the image for the experiments
+[newcomer] prepare: python -m pip install -e . pytest pytest-mock
+[newcomer] control: python -c "import numpy as np; from mesa.experimental.scenarios import Scenario; Scenario.from_ndarray(np.linspace(0.1, 0.9, 5), ['density'], rng=42)"
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 350 to 381 of 381
+[newcomer] Agent: H1: The user passes a 1D numpy array to from_ndarray, but the method expects a 2D array with columns.
+[newcomer] Agent: H2: The from_ndarray method has a bug in how it handles the shape check for 1D arrays.
+[newcomer] Agent: H3: The numpy version installed (2.5.5) has a bug that affects array shape handling.
+[newcomer] Agent: 0 changes and 2 observations to run
+[newcomer] exp1: python -c "import numpy as np; arr = np.linspace(0.1, 0.9, 5); print('Shape:', arr.shape); print('arr[1]:', arr[1])"
+[newcomer] exp2: python -c "import numpy as np; arr = np.linspace(0.1, 0.9, 5).reshape(1, 5); print('Shape:', arr.shape); print('arr[1]:', arr[1])"
+[newcomer] exp1: observed. The observation came out as predicted.
+[newcomer] exp2: insufficient evidence. The observation itself failed with exit code 1, which was not predicted. So its output decides nothing.
+[newcomer] Agent: 1 changes and 0 observations to run
+[newcomer] exp3: export experiments='np.linspace(0.1, 0.9, 5).reshape(1, 5)'
+[newcomer] exp3: python -c "import numpy as np; from mesa.experimental.scenarios import Scenario; Scenario.from_ndarray(np.linspace(0.1, 0.9, 5), ['density'], rng=42)"
+[newcomer] exp3: original failure. The original failure is still there. The opposite was predicted.
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 330 to 349 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 320 to 329 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 300 to 319 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 280 to 299 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 260 to 279 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 240 to 259 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 220 to 239 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 200 to 219 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 180 to 199 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 160 to 179 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 140 to 159 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 120 to 139 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 100 to 119 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 80 to 99 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 60 to 79 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 40 to 59 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 20 to 39 of 381
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 1 to 19 of 381
+[newcomer] Agent: searched for 'def from_ndarray', 1 matches
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 347 to 381 of 381
+[newcomer] Agent: 1 changes and 0 observations to run
+[newcomer] exp4: python -c "import numpy as np; from mesa.experimental.scenarios import Scenario; Scenario.from_ndarray(np.linspace(0.1, 0.9, 5), ['density'], rng=42)"
+[newcomer] exp4: different failure. It fails in another way than before. The error type differs. A different failure may be progress or may hide the original one, so it doesn't decide the prediction. It isn't a repair.
+[newcomer] Agent: 0 changes and 0 observations to run
+[newcomer] exp5: duplicate. exp4 already did this for the same hypothesis and with the same prediction.
+[newcomer] Agent: test_change refused. The text in old occurs 0 times in mesa/experimental/scenarios/scenario.py, and must occur exactly once. Copy it exactly from read_file, or use builds_on if an experiment put it there.
+[newcomer] Agent: read output exp4-target, lines 1 to 9 of 9
+[newcomer] Agent: read mesa/experimental/scenarios/scenario.py, lines 369 to 375 of 381
+[newcomer] Diagnosis: budget exhausted. All 250000 tokens of the budget were used.
+[newcomer] Repair: not started. There is no diagnosis that the experiments support.

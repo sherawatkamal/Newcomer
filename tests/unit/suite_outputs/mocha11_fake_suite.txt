@@ -1,0 +1,13 @@
+
+> sample@1.0.0 test
+> mocha noisy2.js
+
+
+
+  Noise
+  Other suite
+    ✔ prints like a suite
+    ✔ works
+
+
+  2 passing (2ms)

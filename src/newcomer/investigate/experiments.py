@@ -10,11 +10,12 @@ import posixpath
 import re
 import shlex
 import sqlite3
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections import Counter
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from packaging.utils import canonicalize_name
 
@@ -60,7 +61,7 @@ from newcomer.investigate.schemas import (
     Violation,
 )
 from newcomer.repo.frozen import FrozenRepo
-from newcomer.sandbox.container import DockerSandbox
+from newcomer.sandbox.container import DockerSandbox, FileInContainer
 from newcomer.sandbox.prepared import PreparedImage, prepared_image
 from newcomer.sandbox.session import REPO_DIR, DiskLimitError
 from newcomer.sandbox.slots import DEFAULT_SLOTS, SandboxSlots, open_slots
@@ -353,11 +354,13 @@ class Laboratory:
         self._first: dict[str, _Attempt] = {}
         """The experiment that really ran, for each different thing that was tried."""
         self._asked: set[tuple[str, str, str]] = set()
-        self._scheduled = self._counted = 0
+        self._scheduled = 0
+        self._counted: Counter[str] = Counter()
 
-    @property
-    def experiments_left(self) -> int:
-        return self.budget.max_experiments - self._counted
+    def left(self, kind: Literal["intervene", "observe"]) -> int:
+        """How many experiments of this kind may still run."""
+        most = self.budget.max_experiments if kind == "intervene" else self.budget.max_observations
+        return most - self._counted[kind]
 
     def runs_nothing_new(self, proposal: Proposal) -> bool:
         """Whether the same thing was tried before. Then it costs nothing to ask again."""
@@ -459,10 +462,12 @@ class Laboratory:
                 return attempt, attempt.result("duplicate", reason, duplicate_of=name)
             self._asked.add(asked)
             return attempt, earlier
-        if self._counted >= self.budget.max_experiments:
-            reason = f"All {self.budget.max_experiments} experiments of the budget were used."
+        kind = proposal.action.kind
+        if self.left(kind) <= 0:
+            what = "experiments" if kind == "intervene" else "observations"
+            reason = f"All {self._counted[kind]} {what} of the budget were used."
             return attempt, attempt.result("budget_exhausted", reason)
-        self._counted += 1
+        self._counted[kind] += 1
         self._first[key] = attempt
         self._asked.add(asked)
         if violations := self.policy.check_proposal(proposal):
@@ -551,6 +556,11 @@ class Laboratory:
     ) -> ExperimentResult:
         expectation = attempt.experiment.proposal.expectation
         assert isinstance(expectation, OutputExpectation)
+        if action.changes and (problem := await self._make_changes(attempt, commands, action.changes)):
+            return problem
+        # What the changes left. The command may not touch these files either.
+        changed = [path for path in attempt.changed_files if self.policy.is_tracked(path)]
+        already = {path: await commands.sandbox.look_at(f"{REPO_DIR}/{path}") for path in changed}
         execution, output = await commands.run(
             "observation", action.command, timeout_seconds=self.budget.command_seconds
         )
@@ -564,7 +574,7 @@ class Laboratory:
         self._observed(attempt)
         if killed := await commands.out_of_memory():
             return attempt.result("resource_limit", f"In this experiment, {killed}.")
-        if not await self._files_are_fine(attempt, commands.sandbox, "after_target", observing=True):
+        if not await self._files_are_fine(attempt, commands.sandbox, "after_target", already=already):
             return attempt.result("invalid", attempt.violations[0].reason)
         return attempt.result(outcome, reason, prediction)
 
@@ -574,21 +584,8 @@ class Laboratory:
         contract, sandbox = self.baseline.contract, commands.sandbox
         expectation = attempt.experiment.proposal.expectation
         assert isinstance(expectation, TargetExpectation)
-        shell_before = await read_shell(sandbox)
-        try:
-            await self._apply_all(attempt, commands, action)
-        except NotAppliedError as error:
-            if killed := await commands.out_of_memory():
-                return attempt.result("resource_limit", f"In this experiment, {killed}.")
-            return attempt.result("not_applied", str(error))
-
-        # What installing did, before the repo's own code gets to run.
-        fine = await self._files_are_fine(attempt, sandbox, "before_target")
-        if left_behind := check_shell(shell_before, await read_shell(sandbox), attempt.experiment.proposal):
-            self._violated(attempt, left_behind)
-        if not fine or left_behind:
-            reason = f"The failing command was not run. {attempt.violations[0].reason}"
-            return attempt.result("invalid", reason)
+        if problem := await self._make_changes(attempt, commands, action.changes):
+            return problem
 
         # Always the contract's own command: a proposal has no field for it.
         execution, output = await commands.run("target", contract.command)
@@ -616,6 +613,28 @@ class Laboratory:
         prediction, why = check_prediction(expectation, outcome, error_found)
         return attempt.result(outcome, f"{reason} {why}", prediction)
 
+    async def _make_changes(
+        self, attempt: _Attempt, commands: ContainerCommands, changes: Sequence[Change]
+    ) -> ExperimentResult | None:
+        """Makes and checks them. Returns a result only if the experiment can't go on."""
+        sandbox = commands.sandbox
+        shell_before = await read_shell(sandbox)
+        try:
+            await self._apply_all(attempt, commands, changes)
+        except NotAppliedError as error:
+            if killed := await commands.out_of_memory():
+                return attempt.result("resource_limit", f"In this experiment, {killed}.")
+            return attempt.result("not_applied", str(error))
+
+        # What installing did, before the repo's own code gets to run.
+        fine = await self._files_are_fine(attempt, sandbox, "before_target")
+        if left_behind := check_shell(shell_before, await read_shell(sandbox), attempt.experiment.proposal):
+            self._violated(attempt, left_behind)
+        if not fine or left_behind:
+            reason = f"The command was not run. {attempt.violations[0].reason}"
+            return attempt.result("invalid", reason)
+        return None
+
     def _observed(self, attempt: _Attempt) -> None:
         self.recorder.record(
             "observation_recorded",
@@ -626,21 +645,33 @@ class Laboratory:
         )
 
     async def _files_are_fine(
-        self, attempt: _Attempt, sandbox: DockerSandbox, when: Any, *, observing: bool = False
+        self,
+        attempt: _Attempt,
+        sandbox: DockerSandbox,
+        when: Any,
+        *,
+        already: Mapping[str, FileInContainer | None] | None = None,
     ) -> bool:
         changes = await sandbox.changes()
         attempt.changed_files = tuple(self.policy.changed_files(changes)[:200])
         violations = await self.policy.check_changes(
-            changes, sandbox.look_at, when=when, observing=observing, usual=self._usual
+            changes,
+            sandbox.look_at,
+            when=when,
+            observing=already is not None,
+            already=already or {},
+            usual=self._usual,
         )
         self._violated(attempt, violations)
         return not violations
 
     # --- Changes ---
 
-    async def _apply_all(self, attempt: _Attempt, commands: ContainerCommands, action: Intervene) -> None:
+    async def _apply_all(
+        self, attempt: _Attempt, commands: ContainerCommands, wanted: Sequence[Change]
+    ) -> None:
         contract, name = self.baseline.contract, attempt.experiment.id
-        changes = sorted(action.changes, key=lambda change: _ORDER[change.kind])
+        changes = sorted(wanted, key=lambda change: _ORDER[change.kind])
 
         def applied(change: Change, detail: str) -> None:
             self.recorder.record("intervention_applied", experiment=name, change=change, detail=detail)
@@ -753,25 +784,23 @@ def duplicate_key(proposal: Proposal) -> str:
     keys of two investigations.
     """
     action = proposal.action
-    if isinstance(action, Observe):
-        does: Any = action.command.strip()
-    else:
-        does = [change.model_dump(mode="json") for change in action.changes]
-        for change, data in zip(action.changes, does, strict=True):
-            if isinstance(change, SetPackage):
-                data["name"] = _package_name(change)
-        # Edits stay in their order, because one may build on another. The others are independent
-        # only between kinds, which are always applied in the same order.
-        does.sort(key=lambda data: _ORDER[data["kind"]])
-    return json.dumps([action.kind, does], sort_keys=True)
+    does = [change.model_dump(mode="json") for change in action.changes]
+    for change, data in zip(action.changes, does, strict=True):
+        if isinstance(change, SetPackage):
+            data["name"] = _package_name(change)
+    # Edits stay in their order, because one may build on another. The others are independent
+    # only between kinds, which are always applied in the same order.
+    does.sort(key=lambda data: _ORDER[data["kind"]])
+    command = action.command.strip() if isinstance(action, Observe) else ""
+    return json.dumps([action.kind, command, does], sort_keys=True)
 
 
 def _limits(outcome: ExperimentOutcome, action: Intervene) -> tuple[str, ...]:
     limits = []
     if outcome == "target_passes":
         limits.append(
-            "Removing the failure is evidence for the hypothesis, not proof of a unique root cause, and not "
-            "a verified repair: the regression commands were not run."
+            "That an experiment removed the failure is evidence for the hypothesis, not proof of a unique "
+            "root cause, and not a verified repair: experiments don't run the regression commands."
         )
     names = [c.name for c in action.changes if isinstance(c, SetPackage) and is_test_runner(c.name)]
     if names:

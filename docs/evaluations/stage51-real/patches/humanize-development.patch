@@ -1,0 +1,14 @@
+diff --git a/src/humanize/time.py b/src/humanize/time.py
+index 7c4a28eb73a73764bef7563e05867285b046e8ea..d276f46fb122d79659c70ea9834fb42da655a388 100644
+--- a/src/humanize/time.py
++++ b/src/humanize/time.py
+@@ -62,8 +62,7 @@ def _abs_timedelta(delta: dt.timedelta) -> dt.timedelta:
+         datetime.timedelta: Absolute timedelta.
+     """
+     if delta.days < 0:
+-        now = _now()
+-        return now - (now + delta)
++        return -delta
+     return delta
+ 
+ 

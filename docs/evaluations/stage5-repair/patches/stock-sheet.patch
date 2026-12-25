@@ -1,0 +1,11 @@
+diff --git a/low.js b/low.js
+index 0eeaf833de78cdc0a27b14ee080a5c52ed0099e1..135377434b503fc6ecca1282f8b04b4f6f719392 100644
+--- a/low.js
++++ b/low.js
+@@ -1,5 +1,5 @@
+ const { readFileSync } = require("node:fs");
+-const parse = require("csv-parse/lib/sync");
++const { parse } = require("csv-parse/sync");
+ 
+ const rows = parse(readFileSync(process.argv[2]), { columns: true });
+ for (const row of rows.filter((item) => Number(item.count) < 10)) {

@@ -5,16 +5,19 @@ the policy, the budgets, the judging and the event store.
 """
 
 import asyncio
+import itertools
+import json
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx2
 import pytest
 
 from newcomer.investigate import agent as agent_module
-from newcomer.investigate.agent import MAX_BAD_TURNS, MAX_REJECTED_CLAIMS, diagnose
+from newcomer.investigate.agent import MAX_REJECTED_CLAIMS, diagnose
 from newcomer.investigate.agent_prompts import DIAGNOSTIC_AGENT, TOOLS
 from newcomer.investigate.commands import Recorder
 from newcomer.investigate.evaluate import check_prediction, judge_output, judge_target
@@ -41,6 +44,9 @@ from newcomer.investigate.schemas import (
     TargetExpectation,
 )
 from newcomer.investigate.store import EventStore, read_investigation
+from newcomer.investigate.tool_loop import MAX_BAD_TURNS, essential, list_files
+from newcomer.models import openai_compatible
+from newcomer.models.openai_compatible import OpenAICompatibleProvider
 from newcomer.models.types import ModelError, ToolCall, Turn
 from newcomer.repo.frozen import freeze_repo
 from newcomer.sandbox.prepared import PreparedImage
@@ -54,6 +60,19 @@ FILES = {
     "settings.py": "SIZE = 0\nNAME = 'x'\n",
     "tests/test_app.py": "def test_app():\n    assert True\n",
     "requirements.txt": "rich==14.0.0\n",
+    "long.txt": "".join(f"line {n};\n" for n in range(1, 101)),
+    "shop.py": "".join(
+        f"class Shelf{n}:\n    def total_{n}(self):\n"
+        + "".join(f"        step_{n}_{k} = {k}\n" for k in range(30))
+        + f"        return step_{n}_0\n\n\n"
+        for n in range(12)
+    ),
+    "uv.lock": "version = 1\n\n"
+    + "".join(
+        f'[[package]]\nname = "pack{n}"\nversion = "{n}.0"\n'
+        f'dependencies = [\n    {{ name = "pack{n + 1}" }},\n]\n\n'
+        for n in range(60)
+    ),
 }
 FAILURE = (
     "Traceback (most recent call last):\n"
@@ -135,14 +154,18 @@ def investigate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Inv
         last_edit: Outcomes | None = None,
         rounds: int = 6,
         turns: int = 30,
+        tokens: int = 250_000,
+        calls: int = 60,
+        observations: int = 8,
         failure: str = FAILURE,
         experiments: int = 12,
         seconds: float = 60,
         wait: float = 0,
         cancel_after: float | None = None,
         broken: Exception | None = None,
+        provider: Any = None,
     ) -> Investigated:
-        model = FakeProvider(*replies)
+        model = provider or FakeProvider(*replies)
 
         @asynccontextmanager
         async def open_laboratory(
@@ -179,8 +202,12 @@ def investigate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Inv
                         Baseline(repo, profile_repo(repo), CONTRACT, "base", original),
                         Run(number=1, status="failed", fingerprint=original),
                         recorder,
-                        budget=ExperimentBudget(max_experiments=experiments, total_seconds=seconds),
-                        agent_budget=AgentBudget(max_rounds=rounds, max_turns=turns),
+                        budget=ExperimentBudget(
+                            max_experiments=experiments, max_observations=observations, total_seconds=seconds
+                        ),
+                        agent_budget=AgentBudget(
+                            max_rounds=rounds, max_turns=turns, max_tokens=tokens, max_tool_calls=calls
+                        ),
                         limits=SandboxLimits(),
                         log=log.append,
                     )
@@ -518,7 +545,10 @@ def test_invalid_calls_get_a_useful_answer(investigate: Investigate) -> None:
     assert len(done.refusals()) == len(wanted)
     for text, refusal in zip(wanted, done.refusals(), strict=True):
         assert text in refusal
-    assert any("Ignored: why. read_file only has: path, first_line." in text for text in done.model.received)
+    assert any(
+        "Ignored: why. read_file only has: path, first_line, last_line." in text
+        for text in done.model.received
+    )
     assert done.diagnosis and done.diagnosis.outcome == "intervention_validated"
     assert done.found.agent and done.found.agent.refused_calls == len(wanted)
     assert done.events.count("tool_call_refused") == len(wanted)
@@ -569,7 +599,7 @@ def test_budgets_end_it(investigate: Investigate) -> None:
         claim(None, "exp1", conclusion="no_diagnosis"),
         rounds=1,
     )
-    assert "All 1 rounds of experiments were used" in done.refusals()[0]
+    assert "All 1 rounds of changes were used" in done.refusals()[0]
     assert done.ran == ["exp1"]
 
 
@@ -580,7 +610,7 @@ def test_the_number_of_experiments_counts_within_a_round(investigate: Investigat
         claim(None, "exp1", conclusion="no_diagnosis"),
         experiments=1,
     )
-    assert "All experiments of the budget were used" in done.refusals()[0]
+    assert "not that many changes left" in done.refusals()[0]
     assert done.ran == ["exp1"]
 
 
@@ -619,6 +649,95 @@ def test_a_model_that_breaks_is_not_an_answer(investigate: Investigate) -> None:
     assert "the server is gone" in done.diagnosis.reason
 
 
+def _server(*answers: Turn | int, text: str = "no") -> tuple[OpenAICompatibleProvider, list[dict[str, Any]]]:
+    """The real client. Its server answers with these, a number being the status of an error."""
+    left, bodies = list(answers), list[dict[str, Any]]()
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(request.content))
+        one = left.pop(0)
+        if isinstance(one, int):
+            return httpx2.Response(one, text=text)
+        calls = [
+            {"id": f"{len(bodies)}-{n}", "function": {"name": c.name, "arguments": json.dumps(c.arguments)}}
+            for n, c in enumerate(one.tool_calls)
+        ]
+        reply = {"role": "assistant", "content": one.text, "tool_calls": calls}
+        usage = {"prompt_tokens": len(json.dumps(bodies[-1])) // 4, "completion_tokens": 10}
+        return httpx2.Response(200, json={"choices": [{"message": reply}], "usage": usage})
+
+    transport = httpx2.MockTransport(handle)
+    return OpenAICompatibleProvider(
+        "http://localhost:1/v1", "m", context_tokens=32768, reply_timeout_seconds=5, transport=transport
+    ), bodies
+
+
+@pytest.fixture
+def quick(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(openai_compatible, "RETRY_WAITS", (0.01, 0.01))
+
+
+SOLVED = (
+    suspect("H1", "H2"), 500, 503, together(change("H1", edit("SIZE = 1"))), 500, claim("H1", "exp1"),
+)  # fmt: skip
+
+
+@pytest.mark.usefixtures("quick")
+def test_an_investigation_survives_a_server_that_trips(investigate: Investigate, tmp_path: Path) -> None:
+    server, bodies = _server(*SOLVED, text="XML syntax error. token=ghp_" + "a1B2" * 9)
+    done = investigate(provider=server, table=FIXED)
+    assert done.diagnosis and done.diagnosis.outcome == "intervention_validated"
+    assert done.found.agent and (done.found.agent.turns, done.found.agent.retries) == (3, 3)
+    assert done.ran == ["exp1"] and len(bodies) == 6 and "model_failed" not in done.events
+    with EventStore(tmp_path / "db") as store:
+        retried = [event.data for event in store.events("inv") if event.type == "model_retried"]
+    assert [(r["turn"], r["retry"], r["most"], r["status"]) for r in retried] == [
+        (2, 1, 2, 500), (2, 2, 2, 503), (3, 1, 2, 500),
+    ]  # fmt: skip
+    assert "XML syntax error" in str(retried[0]["reason"]) and "ghp_a1B2" not in str(retried)
+    assert "reply 2, retry 1 of 2: The model server answered 500" in done.trace
+    assert "3 retries after server errors" in " ".join(done.screen.split())
+
+
+@pytest.mark.usefixtures("quick")
+@pytest.mark.parametrize(
+    ("answers", "attempts", "transient"), [((500, 500, 500), 3, True), ((400,), 1, False)]
+)
+def test_a_server_that_stays_broken_ends_it_with_the_reason(
+    investigate: Investigate, tmp_path: Path, answers: tuple[int, ...], attempts: int, transient: bool
+) -> None:
+    server, bodies = _server(*answers)
+    done = investigate(provider=server)
+    assert done.diagnosis and done.diagnosis.outcome == "error" and len(bodies) == attempts
+    assert f"answered {answers[0]}" in done.diagnosis.reason
+    with EventStore(tmp_path / "db") as store:
+        (failed,) = [event.data for event in store.events("inv") if event.type == "model_failed"]
+    assert (failed["attempts"], failed["transient"]) == (attempts, transient)
+
+
+@pytest.mark.usefixtures("quick")
+def test_retries_count_as_replies_in_the_budget(investigate: Investigate) -> None:
+    server, bodies = _server(500, 500)
+    done = investigate(provider=server, turns=2)
+    assert done.diagnosis and done.diagnosis.outcome == "budget_exhausted" and len(bodies) == 2
+    assert "All 2 replies of the model" in done.diagnosis.reason and "answered 500" in done.diagnosis.reason
+
+
+def test_the_time_limit_also_ends_the_wait_before_a_retry(investigate: Investigate) -> None:
+    server, bodies = _server(500)
+    done = investigate(provider=server, seconds=0.5)
+    assert done.diagnosis and done.diagnosis.outcome == "budget_exhausted" and len(bodies) == 1
+    assert "for the investigation were over" in done.diagnosis.reason
+    assert done.events.count("model_retried") == 1
+
+
+def test_cancelling_while_it_waits_for_a_retry(investigate: Investigate) -> None:
+    server, bodies = _server(500)
+    done = investigate(provider=server, cancel_after=0.5)
+    assert done.found.diagnosis and done.found.diagnosis.outcome == "cancelled" and len(bodies) == 1
+    assert done.found.agent and done.found.agent.retries == 1
+
+
 def test_a_broken_laboratory_is_not_an_answer(investigate: Investigate) -> None:
     done = investigate(broken=RuntimeError("docker is gone"))
     assert done.diagnosis and done.diagnosis.outcome == "error"
@@ -652,3 +771,239 @@ def test_no_tool_lets_the_model_decide_a_result() -> None:
     fields = {name for tool in TOOLS for name in tool.parameters["properties"]}
     assert not fields & {"status", "outcome", "result", "prediction", "budget", "rounds", "setup", "timeout"}
     assert isinstance(Intervene.model_fields["kind"].default, str)
+
+
+# --- Stage 5.1: separate budgets, readable duplicates, less context ---
+
+
+def looking(command: str, name: str = "H1") -> ToolCall:
+    return ToolCall(
+        command, "observe", {"hypothesis_id": name, "command": command, "expect_contains": "SIZE"}
+    )
+
+
+def test_looking_uses_up_no_rounds_of_changes(investigate: Investigate) -> None:
+    done = investigate(
+        suspect("H1", "H2"),
+        together(looking("cat a")),
+        together(looking("cat b"), looking("cat c")),
+        together(looking("cat d")),
+        together(change("H1", edit("SIZE = 1"))),
+        together(looking("cat d")),
+        claim("H1", "exp4"),
+        table=FIXED,
+        rounds=1,
+    )
+    assert "You looked 3 times without testing a change" in done.refusals()[0]
+    usage = done.found.agent
+    assert usage and (usage.rounds, usage.interventions, usage.observations) == (1, 1, 3)
+    assert done.diagnosis and done.diagnosis.outcome == "intervention_validated"
+    assert "1 changes in 1 rounds, 3 observations" in " ".join(done.screen.split())
+
+
+def test_observations_have_a_limit_of_their_own(investigate: Investigate) -> None:
+    done = investigate(
+        suspect("H1", "H2"),
+        together(looking("cat a"), looking("cat b")),
+        together(change("H1", edit("SIZE = 1"))),
+        claim("H1", "exp2"),
+        table=FIXED,
+        observations=1,
+    )
+    assert "All 1 observations of the budget were used. You can still use test_change" in done.refusals()[0]
+    assert done.ran == ["exp1", "exp2"]
+    assert done.diagnosis and done.diagnosis.outcome == "intervention_validated"
+
+
+def test_the_output_of_a_repeated_experiment_can_be_read(investigate: Investigate) -> None:
+    wrong = change("H1", edit("SIZE = -1"))
+    done = investigate(
+        suspect("H1", "H2"),
+        together(wrong),
+        together(change("H2", edit("SIZE = -1"))),
+        *[call("read_output", output_id=name) for name in ("exp2-target", "exp2", "exp1", "exp9")],
+        claim(None, "exp1", conclusion="no_diagnosis"),
+        table={"SIZE = -1": (1, FAILURE + "Tried minus one.\n")},
+    )
+    assert done.ran == ["exp1"]
+    usage = done.found.agent
+    assert usage and (usage.interventions, usage.repeated, usage.rounds) == (1, 1, 1)
+    alias, short, own, unknown = done.model.received[4:8]
+    for told in (alias, short, own):
+        assert "Tried minus one." in told and "exp1-target, lines 1 to" in told
+    assert "exp2-target is the output of exp1-target" in alias
+    assert "The latest are: exp1-target" in unknown
+
+
+def test_a_new_error_is_shown_with_the_changed_code(investigate: Investigate) -> None:
+    broke = FAILURE.replace("/home/newcomer/repo/app.py", "/work/repo/settings.py").replace(
+        "line 4", "line 1"
+    )
+    done = investigate(
+        suspect("H1", "H2"),
+        together(change("H1", edit("SIZE = None"))),
+        claim(None, "exp1", conclusion="no_diagnosis"),
+        table={"SIZE = None": (1, broke.replace("ValueError: size is too small", "AssertionError: 3 != 4"))},
+    )
+    told = json.loads(done.model.received[2])[0]
+    assert "AssertionError: 3 != 4" in told
+    assert "settings.py with your change, from line 1:\nSIZE = None\nNAME = 'x'" in told
+    assert "its result is not the expected one" in told
+    assert "without builds_on" in told and "use builds_on exp1" in told
+
+
+@pytest.mark.parametrize(
+    ("limit", "reason"),
+    [
+        ({"tokens": 200}, "All 200 tokens of the budget"),
+        ({"calls": 2}, "All 2 tool calls"),
+        ({"turns": 2}, "All 2 replies of the model"),
+    ],
+)
+def test_each_exhausted_budget_is_named(investigate: Investigate, limit: dict[str, int], reason: str) -> None:
+    done = investigate(
+        call("search_files", text="SIZE"), call("search_files", text="NAME"), suspect("H1", "H2"), **limit
+    )
+    assert done.diagnosis and done.diagnosis.outcome == "budget_exhausted"
+    assert reason in done.diagnosis.reason
+
+
+_ids = itertools.count()
+
+
+def reading(first: int | None = None, last: int | None = None, path: str = "long.txt") -> Turn:
+    lines = {"first_line": first, "last_line": last}
+    arguments = {"path": path, **{name: n for name, n in lines.items() if n}}
+    return together(ToolCall(f"read-{next(_ids)}", "read_file", arguments))
+
+
+def searching(text: str, **more: str) -> Turn:
+    return together(ToolCall(f"search-{next(_ids)}", "search_files", {"text": text, **more}))
+
+
+def test_the_same_lines_are_not_sent_twice(investigate: Investigate) -> None:
+    done = investigate(
+        reading(last=60), reading(), reading(5, 58), reading(50, 100), reading(10, 20), suspect("H1"), turns=6
+    )
+    first, again, inside, further, few = (json.loads(text)[0] for text in done.model.received[1:6])
+    assert "line 60;" in first and "line 61;" not in first
+    assert "Lines 1 to 60 of long.txt are shown above" in again and "first_line 61" in again
+    assert "Lines 5 to 58 of long.txt are shown above" in inside
+    assert "lines 61 to 100 of 100 (lines 50 to 60 are shown above)" in further
+    assert "line 60;" not in further and "line 100;" in further
+    assert "line 10;" in few and "line 21;" not in few, "a few lines cost less than asking again"
+
+
+def test_a_short_part_becomes_the_whole_function(investigate: Investigate) -> None:
+    done = investigate(reading(50, 55, "shop.py"), suspect("H1"), turns=2)
+    shown = json.loads(done.model.received[1])[0]
+    # Shelf1 with its method, and lines around it: a few lines alone rarely are enough.
+    assert "class Shelf1:" in shown and "return step_1_0" in shown
+    assert shown.count("\n") >= 60
+
+
+def test_reading_a_file_bit_by_bit_is_stopped(investigate: Investigate) -> None:
+    parts = [reading(n, n + 45, "shop.py") for n in range(1, 320, 46)]
+    done = investigate(
+        *parts, searching("def total_9"), reading(400, 405, "shop.py"), suspect("H1"), turns=10
+    )
+    answers = [json.loads(text)[0] for text in done.model.received[1:10]]
+    assert "Where its functions and classes begin:" in answers[2] and "class Shelf11:" in answers[2]
+    assert not any("Where its functions" in answer for n, answer in enumerate(answers) if n != 2)
+    assert "You have read 6 parts of shop.py in a row" in answers[6]
+    # The search shows the function that it found, and after it the file can be read again.
+    assert "def total_9(self):" in answers[7] and "return step_9_0" in answers[7]
+    assert "shop.py, lines" in answers[8]
+
+
+def test_a_lock_file_is_searched_and_not_read(investigate: Investigate) -> None:
+    done = investigate(
+        reading(path="uv.lock"),
+        searching("pack41"),
+        searching("pack41", path="uv.lock"),
+        searching("nothing", path="settings.py"),
+        reading(3, 9, "uv.lock"),
+        reading(100, 110, "uv.lock"),
+        reading(200, 210, "uv.lock"),
+        suspect("H1"),
+        turns=8,
+    )
+    whole, everywhere, entry, nothing, first, second, third = (
+        json.loads(text)[0] for text in done.model.received[1:8]
+    )
+    assert "Call search_files with the name of a package" in whole
+    assert everywhere == "(2 matches in uv.lock: give it as path to see them)"
+    own, other = entry.split("\n\n")
+    assert 'name = "pack41"\nversion = "41.0"' in own, "the entry of the package itself comes first"
+    assert 'name = "pack40"' in other
+    assert nothing == "settings.py does not contain 'nothing'."
+    assert "uv.lock, lines" in first and "uv.lock, lines" in second, "the original can still be read"
+    assert "Call search_files" in third
+
+
+def test_what_was_forgotten_can_be_read_again(investigate: Investigate) -> None:
+    look = ToolCall("one", "read_file", {"path": "long.txt"})
+    done = investigate(
+        together(look),
+        replace(together(replace(look, id="two")), forgotten=("one",)),
+        together(replace(look, id="three")),
+        suspect("H1"),
+        turns=4,
+    )
+    texts = [json.loads(text)[0] for text in done.model.received[1:4]]
+    assert ["line 7;" in text for text in texts] == [True, True, False]
+    assert done.refusals() == []
+
+
+def test_an_observation_can_show_what_a_change_does(investigate: Investigate) -> None:
+    def seeing(command: str, **more: str) -> ToolCall:
+        return replace(looking(command), arguments={**(looking(command).arguments or {}), **more})
+
+    done = investigate(
+        suspect("H1", "H2"),
+        together(change("H1", edit("SIZE = 2"))),
+        together(seeing("cat settings.py"), seeing("cat settings.py", builds_on="exp1")),
+        claim(None, "exp1", conclusion="no_diagnosis"),
+        table={"cat settings.py": (0, "SIZE = 2\n")},
+    )
+    plain, changed = json.loads(done.model.received[3])
+    assert "without any of your changes" in plain and "With the changes of exp1." in changed
+    assert done.ran == ["exp1", "exp2", "exp3"], "they are different experiments"
+    action = done.found.experiments[2].experiment.proposal.action
+    assert isinstance(action, Observe) and [change.kind for change in action.changes] == ["edit"]
+    assert "look with the changes of exp1: cat settings.py" in " ".join(done.screen.split())
+
+
+def test_a_long_list_of_files_is_folded() -> None:
+    languages = [f"src/locale/{name}/LC/app.po" for name in "abcdefghijklmnop"]
+    pages = [f"docs/{n}.md" for n in range(20)]
+    listed = list_files(sorted(["README.md", "src/app.py", *languages, *pages]))
+    assert listed == [
+        "README.md",
+        "docs/*.md (20 files, such as docs/0.md)",
+        "src/app.py",
+        "src/locale/*/LC/app.po (16 files, such as src/locale/a/LC/app.po)",
+    ]
+
+
+def test_settings_of_linters_are_left_out_of_a_toml_file() -> None:
+    kept = """[project]
+name = "x"
+dependencies = [
+  "a[b]>=1",
+]
+"""
+    side = """classifiers = [
+  "One :: Two",
+]
+urls.Home = "x"
+"""
+    end = """[tool.pytest.ini_options]
+addopts = "-q"
+[[tool.mine]]
+a = 1"""
+    text, without = essential(
+        f'{kept}{side}[tool.ruff]\nlint.select = [\n  "[",\n]\n[tool.ruff.lint]\na = 1\n{end}'
+    )
+    assert text == kept + end
+    assert without == "classifiers, urls, tool.ruff"

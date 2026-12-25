@@ -1,0 +1,80 @@
+npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated uuid@8.3.2: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
+npm warn deprecated rimraf@3.0.2: Rimraf versions prior to v4 are no longer supported
+npm warn deprecated request@2.88.2: request has been deprecated, see https://github.com/request/request/issues/3142
+npm warn deprecated glob@8.1.0: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated har-validator@5.1.5: this library is no longer supported
+npm warn deprecated uuid@3.4.0: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
+
+added 254 packages, and audited 276 packages in 3s
+
+42 packages are looking for funding
+  run `npm fund` for details
+
+10 vulnerabilities (7 moderate, 1 high, 2 critical)
+
+To address all issues possible (including breaking changes), run:
+  npm audit fix --force
+
+Some issues need review, and may require choosing
+a different dependency.
+
+Run `npm audit` for details.
+
+> @mborne/extract@0.2.0 test
+> nyc --reporter=html --reporter=text --reporter=cobertura mocha
+
+
+
+  Test 7z extractor
+    1) should work for sample.7z
+
+  Test extractor errors
+    ✔ should report error for missing files
+    ✔ should report error missing extractor
+
+  Test gz extractor
+    ✔ should work for sample.gz
+
+  Test extractor with untrusted paths
+    ✔ should safely extract .zip with untrusted paths
+    - should safely extract .7z with untrusted paths
+    ✔ should safely extract .tar.bz2 with untrusted paths
+    ✔ should safely extract .gz with untrusted paths
+    ✔ should extract large .gz files (larger than child_process maxBuffer) (44ms)
+
+  Test tar.bz2 extractor
+    ✔ should work for sample.tar.bz2
+
+  Test zip extractor
+    ✔ should work for sample.zip
+
+
+  9 passing (79ms)
+  1 pending
+  1 failing
+
+  1) Test 7z extractor
+       should work for sample.7z:
+     Error: the string "7z is missing to extract /work/repo/test/data/sample.7z" was thrown, throw an Error :)
+  
+
+
+
+--------------------|---------|----------|---------|---------|-------------------
+File                | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s 
+--------------------|---------|----------|---------|---------|-------------------
+All files           |   86.41 |    72.22 |     100 |   86.41 |                   
+ repo               |     100 |      100 |     100 |     100 |                   
+  index.js          |     100 |      100 |     100 |     100 |                   
+ repo/src           |   88.88 |    83.33 |     100 |   88.88 |                   
+  ExtractParams.js  |   88.88 |    83.33 |     100 |   88.88 | 12                
+ repo/src/extractor |   80.76 |       50 |     100 |   80.76 |                   
+  7z.js             |   63.63 |       50 |     100 |   63.63 | 20-24             
+  gz.js             |   88.23 |       50 |     100 |   88.23 | 15,31             
+  tar-bz2.js        |   83.33 |       50 |     100 |   83.33 | 16,23             
+  unzip.js          |   83.33 |       50 |     100 |   83.33 | 16,23             
+--------------------|---------|----------|---------|---------|-------------------
+

@@ -1,0 +1,33 @@
+{
+  "model": {
+    "model": "qwen3.5:9b",
+    "context_tokens": 32768,
+    "seed": 1,
+    "local": true
+  },
+  "agent_budget": {
+    "max_rounds": 6,
+    "max_turns": 30
+  },
+  "experiment_budget": {
+    "max_experiments": 12,
+    "command_seconds": 300,
+    "total_seconds": 1800
+  },
+  "repair_budget": {
+    "max_attempts": 3,
+    "max_turns": 20,
+    "total_seconds": 1800
+  },
+  "containers_at_once": 2,
+  "source_sha256": "01f255fcc7a8babb99b64e03bdec352ca6be6f84a5fcbc109d66247f3a98463c",
+  "prompt_and_tools_sha256": "f74c35c1cc6f962e4d6a1541ba64ed65a0db364d87482d4852837159ec8a8ef3",
+  "rubric": {
+    "guest-list": "Says that the installed Werkzeug (3) doesn't fit the installed Flask (2.0), or that url_quote was removed from Werkzeug. Not enough: Flask or Werkzeug is broken or missing.",
+    "trail-log": "Says that python-dateutil is imported but not listed in requirements.txt, so it isn't installed. Not enough: the import is wrong.",
+    "form-mailer": "Says that the cgi module was removed from the standard library in Python 3.13, or that the project needs an older Python for it. Not enough: a package called cgi isn't installed.",
+    "rate-cache": "Says that the code reads cacheSeconds while the config file has cacheMinutes. Not enough: a setting is undefined.",
+    "split-bill": "Says that rounding each share makes the shares add up to more or less than the bill. Not enough: the test or the sum is wrong.",
+    "stock-sheet": "Says that the installed csv-parse no longer offers lib/sync, or that the path must be csv-parse/sync. Not enough: csv-parse isn't installed."
+  }
+}

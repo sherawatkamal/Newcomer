@@ -234,7 +234,12 @@ def test_everything_is_recorded_before_an_experiment_runs(store: EventStore) -> 
         assert saved["proposal"] == variable("a").model_dump(mode="json")
         assert (saved["snapshot_sha256"], saved["prepared_image_id"]) == ("snapshot", "sha256:image")
         assert saved["contract_sha256"] == CONTRACT.sha256
-        assert saved["budget"] == {"max_experiments": 12, "command_seconds": 300, "total_seconds": 60}
+        assert saved["budget"] == {
+            "max_experiments": 12,
+            "max_observations": 8,
+            "command_seconds": 300,
+            "total_seconds": 60,
+        }
 
     asyncio.run(main())
 

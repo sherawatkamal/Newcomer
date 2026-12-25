@@ -48,16 +48,27 @@ or the README apply to README mode only; everything else applies to both.
 6. Release prep: README, `newcomer doctor` (checks Docker and the configured
    model provider), CI. Then test on 10 real open-source repos.
 
+The alpha is being prepared: `docs/releasing.md` has the steps. `newcomer doctor` (`doctor.py`) only looks: it must never
+install, start or build anything.
+
 Steps 1 to 4 are done. In step 3, 14 of 15 runs of the fixtures were correct, and
 the other was `inconclusive`. Steps 5 and 6 are paused in favor of `investigate`.
 
 ### `investigate`
 
 Stages 0 to 8 are in the plan. Stages 0 (foundations), 1 (reproduce), 2 (experiments) and
-3 (verify) are done, and call no model. Stage 4 (the Diagnostic Agent) is done.
+3 (verify) are done, and call no model. Stage 4 (the Diagnostic Agent) is done. Stage 5 (the Repairer)
+is done. Stage 5.1 (reliability) is done: on five public projects, 3 of 4 accepted patches were right and
+none was `verified` (`docs/evaluations/stage51-real/results.md`). Stage 5.2 (Mocha, reading, demos,
+interfaces) is done: 0 of 3 new projects repaired (`docs/evaluations/stage52-real/results.md`). Stage 5.3 (stabilization) fixed
+its two bugs and made the rule for `verified` the same for all test runners. **The core feature scope is frozen
+since then:** fix defects, but don't extend the engine or tune prompts.
 
 - `newcomer investigate <path> --command "..."` runs the contract in two new containers.
-  `--show ID` shows a saved investigation, and `--json` all of it.
+  `--show ID` shows a saved investigation, `--list` all of them, and `--json` works with both.
+- Other programs rely on `docs/investigate-interfaces.md`. Keep what it names stable, and update it with the code.
+- `final_outcome()` in `report.py` is the one place that says how an investigation ended. Never show
+  `target_resolved` as verified. `store.py` translates the old name of that verdict when it reads.
 - Events and outputs go to `~/.newcomer/investigations.db`. `EventStore` redacts
   everything itself, and fingerprints are made from the saved text.
 - Its sample repos are in `fixtures-investigate/`, with the answers in
@@ -75,7 +86,31 @@ Stages 0 to 8 are in the plan. Stages 0 (foundations), 1 (reproduce), 2 (experim
   after the result was known decides nothing.
 - A failed prediction makes a hypothesis `weakened`, never refuted. `builds_on` repeats an earlier
   experiment's changes in a clean container; every change is in the record.
-- `tests/live/investigate.py` evaluates the agent on the broken repos. Its rubric is written before the
+- `--fix` also repairs: `repair.py` is the loop, `repair_prompts.py` the prompt and tools. Validated
+  edits are the patch, without the model. Otherwise the model writes one. `verify.py` decides about
+  both in the same way. `tool_loop.py` holds what both agents share.
+- Both agents' prompts are the same for every project, and `RepairOutcome` never says `verified`
+  without regression evidence (`target_resolved`).
+- Observations and changes have separate limits (`max_observations`, `max_rounds`). The loop also has
+  limits for tokens and tool calls. `HISTORY_TOKENS` in `tool_loop.py` bounds the conversation for these
+  agents only; README mode shortens as before.
+- `--accept` commands are checks of the behavior: in the frozen contract, must pass with a patch whatever
+  they did before, shown to an agent only after one rejected a patch. A file that only they name is protected.
+- An observation with `builds_on` sees those changes. Without it, it sees the original project.
+- Mocha's tests count by name only if its indentation, totals and list of failures agree. Otherwise
+  `names_missing` is set.
+- `verified` needs every test by name, from every command that ran tests. `compare_suites()` gives `unproven` for
+  anything less (`unittest`, exit codes), and then `decide()` gives at most `target_resolved`. A regression that
+  numbers show is still rejected. Records are never judged again: `FinalOutcome.note` marks older ones.
+- `tool_loop.py` widens short reads to the whole function (`regions.py`), refuses many reads in a row without a
+  search or an experiment, and refuses to page through lock files. Search shows a package's whole entry.
+- `openai_compatible.py` estimates only text that the server hasn't counted yet. Never estimate from the size of
+  a reply: it holds reasoning that the server may leave out.
+- Failures of the model server that may pass (`TransientModelError`) are retried at most twice, only for the agents of
+  `investigate`, which record each retry. README mode passes no `on_retry`, so nothing is sent again there.
+- `tests/live/real.py` runs the cases of `docs/evaluations/STAGE/cases.json` and grades them later with
+  `grading.json`, which no agent may see. `tests/live/demo.py` makes the examples in `docs/demos/`.
+- `tests/live/investigate.py` evaluates the agent on the broken repos, with `--fix` the repair too. Its rubric is written before the
   runs, and results are never replaced.
 - In a container of the base image, `docker diff` lists every repo file as added. Compare
   protected files by content there (`Policy.check_copy`).
@@ -225,7 +260,9 @@ silent for 8 seconds is stopped. The agent is told to use
 - `--seed` (default 1) is sent with every request and recorded in the run's log.
   It doesn't make runs repeatable: Ollama 0.40.25 ignored it for qwen3.5:9b on a
   Mac, giving different answers for the same seed.
-- Built so far: only Ollama and other servers on this computer.
+- Built so far: only Ollama and other servers on this computer. `ollama.py` refuses models that run in Ollama's
+  cloud (by name, `remote_host` or `remote_model`). That a server on this computer passes nothing on can't be
+  shown, so never claim that inference is guaranteed to be local.
 - Ollama's OpenAI-compatible API can't set the context window, and its default
   can silently cut off long conversations. So `ollama.py` creates a copy of the
   model's settings with 32K, and checks that it is in effect.
@@ -282,7 +319,7 @@ silent for 8 seconds is stopped. The agent is told to use
   128 + signal number when stopped (130 for Ctrl+C), 141 when output is closed.
 
 ```
-uv run mypy && uv run ruff check src/newcomer tests   # static checks
+uv run mypy && uv run ruff check src/newcomer tests tools   # static checks
 uv run pytest                 # unit tests: free, no Docker
 uv run pytest tests/docker    # real containers, no model calls; run the
                               # during_startup, kill_9, same_time and

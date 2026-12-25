@@ -41,6 +41,80 @@ def test_a_test_that_prints_like_the_runner_makes_the_names_unusable() -> None:
     assert "test/a.test.js > bad" in {test.name for test in suite.tests}
 
 
+MOCHA = {
+    "at the root": "passed",
+    "Stock > counts": "passed",
+    "Stock > is slow": "passed",
+    "Stock > fails: with a colon": "failed",
+    "Stock > is not written yet": "skipped",
+    "Stock > skips itself": "skipped",
+    "Stock > has a twin": "passed",
+    "Stock > has a twin #2": "passed",
+    "Stock > prints": "passed",
+    "Stock > deeper > counts": "passed",
+    "Stock > deeper > fails too": "failed",
+    "Stock > last > needs 2) things": "passed",
+    'Hooks > before each > "before each" hook for "never runs"': "could_not_run",
+    "Hooks > after > works": "passed",
+}
+
+
+@pytest.mark.parametrize("version", ["5", "11"])
+def test_mocha_names_every_test(version: str) -> None:
+    suite = read((OUTPUTS / f"mocha{version}_all.txt").read_text())
+    assert (suite.level, suite.names_missing) == ("tests", "")
+    assert {test.name: test.outcome for test in suite.tests} == MOCHA
+    assert (suite.counts.passed, suite.counts.skipped, suite.counts.failed) == (9, 2, 3)
+    assert [test.name for test in suite.tests if test.whole_file] == list(MOCHA)[-2:-1], "a hook hides tests"
+
+
+def test_mocha_of_real_projects() -> None:
+    """From the evaluation of stage 5.1. Both have tests that fail without any patch too."""
+    upload = read((OUTPUTS / "mocha_graphql_upload.txt").read_text())
+    extract = read((OUTPUTS / "mocha_node_extract.txt").read_text())
+    assert (upload.level, upload.counts.passed, upload.counts.failed) == ("tests", 53, 5)
+    assert (extract.level, extract.counts.passed, extract.counts.failed) == ("tests", 9, 1)
+    assert len({test.name for test in upload.tests}) == 58
+    assert compare_suites(upload, upload).result == "kept"
+
+
+@pytest.mark.parametrize("name", ["fake_mark", "fake_suite", "dot"])
+def test_mocha_without_certain_names_is_no_evidence(name: str) -> None:
+    """A test that prints like the reporter, and a reporter that names no tests."""
+    suite = read_suite(execution(0), (OUTPUTS / f"mocha11_{name}.txt").read_text(), None)
+    assert suite.level == "counts" and "doesn't name each test" in suite.names_missing
+    compared = compare_suites(suite, suite)
+    assert compared.result == "unproven" and "can't be compared one by one" in compared.reason
+    fewer = suite.model_copy(update={"counts": SuiteCounts(passed=suite.counts.passed - 1)})
+    assert compare_suites(suite, fewer).result == "regressed", "what is known still counts"
+
+
+def test_mocha_output_with_parts_missing() -> None:
+    whole = (OUTPUTS / "mocha11_all.txt").read_text()
+    cut = read_suite(execution().model_copy(update={"truncated": True}), whole, None)
+    assert cut.level == "counts" and "part of its output is missing" in cut.names_missing
+    lines = whole.split("\n")
+    for gone in range(len(lines)):
+        rest = "\n".join(lines[:gone] + lines[gone + 1 :])
+        suite = read(rest)
+        # Without its title, a suite looks like the one before it. Only a cut output lacks one, and then
+        # no names are used at all. Everything else that is gone is noticed.
+        if suite.level == "tests" and lines[gone].strip() not in ("Stock", "deeper", "last", "after"):
+            assert {t.name for t in suite.tests} == set(MOCHA), f"without {lines[gone]!r}"
+    no_totals = read(whole[: whole.index("  9 passing")])
+    assert no_totals.level == "exit_code" and "no totals" in no_totals.names_missing
+    crashed = read((OUTPUTS / "mocha11_load.txt").read_text())
+    assert (crashed.level, crashed.names_missing) == ("exit_code", "")
+
+
+def test_a_mocha_test_that_breaks_is_a_regression() -> None:
+    before = (OUTPUTS / "mocha11_clean.txt").read_text()
+    after = before.replace("    ✔ b\n", "    1) b\n").replace("3 passing", "2 passing")
+    after = after.replace("  1 pending\n", "  1 pending\n  1 failing\n\n  1) One\n       b:\n     Error: x\n")
+    compared = compare_suites(read_suite(execution(0), before, None), read(after))
+    assert compared.result == "regressed" and compared.regressions[0].startswith("One > b: passed before")
+
+
 JUNIT = b"""<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite>
 <testcase classname="" name="tests.test_b"><error message="collection failure">x</error></testcase>
 <testcase classname="tests.test_a.TestX" name="test_m" />
@@ -144,12 +218,15 @@ def test_a_failing_test_that_is_gone_is_not_repaired() -> None:
 
 def test_nothing_that_passed_gives_nothing_to_compare() -> None:
     assert compare_suites(suite(1, a="failed"), suite(a="passed")).result == "nothing_to_keep"
-    assert compare_suites(plain(1), plain(0)).result == "nothing_to_keep"
 
 
-def test_exit_codes_alone() -> None:
-    assert compare_suites(plain(0), plain(0)).result == "kept"
+def test_exit_codes_alone_show_a_regression_but_not_that_there_is_none() -> None:
+    same = compare_suites(plain(0), plain(0))
+    assert same.result == "unproven" and "can't be compared one by one" in same.reason
     assert compare_suites(plain(0), plain(1)).result == "regressed"
+    # Some of its tests may have passed before. Nobody knows.
+    assert compare_suites(plain(1), plain(0)).result == "unproven"
+    assert compare_suites(plain(1), plain(1)).result == "unproven"
     # Such as a limit on coverage: every test passes, and the command fails.
     assert compare_suites(suite(a="passed"), suite(1, a="passed")).result == "regressed"
 
@@ -170,4 +247,36 @@ def test_totals_find_one_repaired_and_another_broken() -> None:
 
     assert compare_suites(totals(5, "a"), totals(5, "b")).result == "regressed"
     assert compare_suites(totals(5, "a"), totals(4, "a")).result == "regressed"
-    assert compare_suites(totals(5, "a"), totals(5, "a")).result == "kept"
+    same = compare_suites(totals(5, "a"), totals(6))
+    assert same.result == "unproven" and "Before, 5 tests passed, and now 6" in same.reason
+    assert compare_suites(totals(0, "a"), totals(1)).result == "nothing_to_keep"
+    named = suite(1, a="failed", b="passed")
+    assert compare_suites(totals(1, "a"), named).result == "unproven", "names are needed on both sides"
+
+
+@pytest.mark.parametrize(
+    ("runner", "output"),
+    [
+        ("unittest", "Ran 7 tests in 0.1s\n\nOK"),
+        ("pytest", "7 passed in 0.10s"),  # its list of tests is missing
+        ("node", "ℹ tests 7\nℹ suites 0\nℹ pass 7\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0"),  # noqa: RUF001
+        ("mocha", "\n  7 passing (5ms)\n"),
+        ("another", "Tests: 7 passed, 7 total"),
+    ],
+)
+def test_every_runner_needs_names(runner: str, output: str) -> None:
+    run = read_suite(execution(0), output, None)
+    assert run.level != "tests" and compare_suites(run, run).result == "unproven"
+
+
+def test_tests_that_share_a_name_may_have_changed_places() -> None:
+    def twins(first: str, second: str) -> SuiteRun:
+        one = suite(a=first, b=second, c="passed")
+        tests = [t.model_copy(update={"name": n}) for t, n in zip(one.tests, ("a", "a #2", "c"), strict=True)]
+        return one.model_copy(update={"tests": tuple(tests), "exit_code": int("failed" in (first, second))})
+
+    before = twins("passed", "failed")
+    assert compare_suites(before, before).result == "unproven", "either of the two may fail now"
+    assert compare_suites(before, twins("passed", "passed")).result == "kept"
+    alike = twins("passed", "passed")
+    assert compare_suites(alike, alike).result == "kept"

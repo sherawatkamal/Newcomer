@@ -83,7 +83,8 @@ were printed. "Raw" means as saved: secrets and control codes are already remove
 | `supported` | An observation came out as predicted. |
 | `weakened` | A valid experiment came out against its prediction. That speaks against this change or this observation, not against every form of the hypothesis, so it can still be validated. (Until stage 4 this was called `refuted`.) |
 | `intervention_validated` | Changing the suspected cause removed the original failure. This is evidence, not proof of a unique root cause: another change might remove it too. |
-| `repair_verified` | A patch based on it met the reproduction contract in a new container. |
+| `target_resolved` | A patch based on it made the failing command pass in a new container, but nothing showed if the rest still works. |
+| `repair_verified` | A patch based on it met the reproduction contract in a new container, and what passed before still passes. |
 
 Only code changes a status. An invalid or broken experiment changes nothing.
 
@@ -170,16 +171,42 @@ A loop in `agent.py` around one conversation with the model. The prompt and tool
 
 1. The model gets the failure, its output, the code around it, the profile, the short lists of
    dependencies, the names of the files, and its limits. It asks for anything else.
+   Settings of linters and long lists of similar files are left out or folded.
 2. It answers with tool calls: `read_file`, `search_files`, `read_output`, `propose_hypotheses`,
    `abandon_hypothesis`, `test_change`, `observe`, `finish`.
-3. All experiments of one reply are one round and run at the same time, up to two at once.
+3. All experiments of one reply run at the same time, up to two at once. They are a round if at least
+   one of them changes something.
 4. It sees what our code decided about each, and goes on as it likes. There is no fixed order.
 
 - `builds_on` takes over the changes of an earlier experiment and adds more, for example after a
   `different_failure`. The new experiment still starts from the clean image, and its record lists
-  every change.
+  every change. With `observe` it shows what those changes do. Otherwise an observation sees the
+  original project, and its result says so. The observing command itself may not change any tracked file.
 - A missing `hypothesis_id` is filled in only if the call names exactly one hypothesis elsewhere: in
   a description, or through the experiments it cites. The model is told. Otherwise it is refused.
+- Looking and changing have separate limits: 6 rounds and 12 changes, 8 observations. After three
+  observations without a change in between, the next is refused until a change was tested. An
+  experiment that repeats an earlier one runs nothing and costs nothing. Its output can be read by its
+  own id or by that of the first.
+- For the whole conversation: 30 replies, 60 tool calls, 250000 tokens, 30 minutes. The report names the
+  limit that ended it.
+- After a `different_failure`, the model sees the new error with the changed code around it, and has to
+  choose: correct the change, or build on it.
+- Every request sends the whole conversation again. So a part of a file is 4000 characters, lines that
+  are still in the conversation are not sent twice (a short part at most two more times), and from 12000
+  tokens on, old replies are replaced by one line each. What was replaced can be asked for again.
+- Reading in small steps wastes tokens, so a request for fewer than 40 lines gets the whole function or class
+  around them, or at least 80 lines. The third part of one file comes with an outline of it. After six
+  parts in a row, reading is refused until the model searches, tests or repairs something.
+- A search shows the definition if it finds exactly one. Lock files can't be paged through: a
+  search in them shows a package's whole entry.
+- The size of the next request is what the server counted for the last one and its reply, plus an estimate of
+  what is new, minus an estimate of what was removed. Both are guessed on the high side, and 6000 tokens stay free
+  for the reply. Events have both numbers: `estimated_tokens` and the server's `input_tokens`.
+- If the model server fails in a way that may pass (408, 429, 500, 502, 503, 504, or a lost connection), the same
+  request is sent again after 2 and then 8 seconds, at most twice. Each retry counts as a reply in the limit,
+  the time limit goes on, and a cancel ends the wait. Not sent again: other errors, replies that can't be read, and a
+  reply that took longer than `--reply-timeout`. Events: `model_retried`, and `model_failed` with the last reason.
 - No experiment before there are two hypotheses, so that something is compared.
 - A refused call says why. A call may be repeated once; after that it is refused. Four
   replies in a row without a usable call end the investigation, and so do three refused claims.
@@ -224,8 +251,19 @@ image, so it lists every file as added.
 
 **How tests are compared.** By name, if the names agree with the runner's own totals: pytest
 (the controller asks for its JUnit file with `PYTEST_ADDOPTS`, set the same way with and without
-the patch) and `node --test`. By totals and failing names for `unittest`, or if names and
-totals disagree. Otherwise by exit code only, and the report says so.
+the patch), `node --test` and Mocha. Mocha has no format for this that can't be mixed with the
+tests' own output, so its normal output is read. Names count only if its indentation, totals and
+list of failures agree, for one run whose output wasn't cut. Pending and skipped tests look the same
+there. By totals and failing names for `unittest`, or if names and totals disagree. Otherwise by exit
+code only.
+
+**`verified` needs names, whatever the runner.** Every command that ran tests must give the name and
+outcome of each test, with and without the patch. Totals or an exit code can show a regression, and then the
+repair is rejected. If they show none, the comparison is `unproven` and the best verdict is
+`target_resolved`, even if another command was compared by name. The same holds for a command that failed
+before without saying which tests passed, and for tests that share a name, if one of them failed before and
+one still does.
+Older records keep their verdict. If it rests on totals or an exit code, `outcome.note` says so.
 
 - A test that passed must still exist and pass. Skipped or missing is a regression.
 - A test that failed before may go on failing. One that is gone makes the result `inconclusive`.
@@ -233,24 +271,29 @@ totals disagree. Otherwise by exit code only, and the report says so.
   if tests fail, the test is skipped or gone, or the output still contains the original error.
 - If the failing command runs tests, the ones in it that passed before count as well.
 
+**Checks of the behavior.** `--accept` commands are part of the frozen contract. Each must succeed with
+the patch, whatever it did before: a regression command that failed before counts for nothing, and
+with a program that crashes, that is all of them. No agent sees the commands before one of them has
+rejected a patch. A file that only such a command names is protected. They don't replace
+regression evidence, so they alone don't make a repair `verified`.
+
 **Environment.** System, runtimes, packages and shell variables are compared with the baseline.
 Differences are only accepted if the patch changes a list of dependencies or a runtime version.
 Otherwise the result is `inconclusive`.
 
 | Verdict | Exit code | Meaning |
 |---|---|---|
-| `verified` | 0 | The original failure is gone, and everything that passed before still passes |
-| `verified_without_regression_tests` | 3 | The original failure is gone, but nothing that passed before could be compared |
+| `verified` | 0 | The original failure is gone, and every test that passed before still passes, by name |
+| `target_resolved` | 3 | The original failure is gone, but what passed before could be compared only in part, or not at all |
 | `rejected` | 1 | It breaks the policy, doesn't apply, leaves the failure, or breaks something |
 | `inconclusive` | 5 | Not enough evidence, such as a timeout or an unexplained difference |
 | `error` | 2 | The verification itself broke |
 
 With several repairs, the first verdict in the order `verified`,
-`verified_without_regression_tests`, `error`, `inconclusive`, `rejected` gives the exit code.
+`target_resolved`, `error`, `inconclusive`, `rejected` gives the exit code.
 
 **Not detected:** application code that pretends to succeed, such as one that knows the tests'
-expected values; a change to a test runner while it runs; a test that swaps places with another
-of the same name; and a regression that no test covers. Each command runs once, so a flaky test
+expected values; a change to a test runner while it runs; and a regression that no test covers. Each command runs once, so a flaky test
 can cause a wrong rejection, or hide a regression. "Verified" never means proven correct.
 
 The outcomes without a verified repair:
@@ -265,6 +308,34 @@ The outcomes without a verified repair:
 
 Every report lists its limits: what was not compared, which tests already failed,
 and that a person should read the patch.
+
+## The Repairer
+
+`--fix` runs the Diagnostic Agent, and then `repair.py`:
+
+1. **Hand-over.** The hypothesis whose claim was accepted. If the agent never got to claim one, a
+   hypothesis that an experiment validated. Without either, no repair is tried.
+2. **Reuse.** If the validated change is only edits of tracked files, exactly those edits are the first
+   candidate. No model is called.
+3. **Model.** Otherwise, or if that candidate was not accepted, the Repairer gets the failure, the
+   cause, the change that worked, what it changed in the installed versions, what didn't work, and the
+   files concerned. Its tools are `read_file`, `search_files`, `read_output`, `propose_repair` (exact
+   edits) and `give_up`. It has no tool to run anything, and no field for a verdict.
+4. **Verification** of every candidate as described above: policy, patch, baseline, clean run.
+5. **Retry.** After a rejection, the model gets the failed checks, the broken tests and the output. At
+   most 3 candidates, 20 replies, 40 tool calls, 250000 tokens and 30 minutes. The same edits are not verified twice.
+
+| Outcome | Exit code | Meaning |
+|---|---|---|
+| `verified` | 0 | Accepted, with regression evidence |
+| `target_resolved` | 3 | The failure is gone, but what passed before could be compared only in part, or not at all |
+| `not_repaired`, `budget_exhausted` | 1 | No candidate was accepted. The diagnosis stays as it is. |
+| `not_started` | as the diagnosis | There was no supported diagnosis |
+| `error` | 2 | The model or the verification broke |
+| `cancelled` | 130 | Stopped |
+
+**Not possible yet:** new files, lockfiles that need new hashes, and repairs that declare another
+runtime version, because the setup of the contract is frozen with the old one.
 
 ## Stages
 

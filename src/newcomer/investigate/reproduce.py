@@ -12,6 +12,7 @@ from newcomer.investigate.commands import ContainerCommands, Recorder
 from newcomer.investigate.experiments import Baseline, run_plan
 from newcomer.investigate.fingerprint import compare, find_expected, fingerprint
 from newcomer.investigate.profile import profile_repo
+from newcomer.investigate.repair import repair
 from newcomer.investigate.schemas import (
     AgentBudget,
     Comparison,
@@ -24,6 +25,7 @@ from newcomer.investigate.schemas import (
     Fingerprint,
     Investigation,
     Outcome,
+    RepairBudget,
     RepairPlan,
     RepoProfile,
     ReproductionSpec,
@@ -53,6 +55,7 @@ class Request:
     setup: tuple[str, ...] | None = None
     expected_error: str = ""
     regression: tuple[str, ...] | None = None
+    acceptance: tuple[str, ...] = ()
     folder: str = "."
     timeout_seconds: float = 300
 
@@ -72,6 +75,7 @@ def freeze_contract(request: Request, profile: RepoProfile) -> tuple[Reproductio
         command=request.command,
         expected_error=request.expected_error,
         regression=regression,
+        acceptance=request.acceptance,
         folder=request.folder,
         timeout_seconds=request.timeout_seconds,
     )
@@ -80,6 +84,7 @@ def freeze_contract(request: Request, profile: RepoProfile) -> tuple[Reproductio
         "setup": request.setup is not None,
         "expected_error": bool(request.expected_error),
         "regression": request.regression is not None,
+        "acceptance": bool(request.acceptance),
     }
     return contract, tuple(name for name, by_user in given.items() if by_user)
 
@@ -97,14 +102,18 @@ async def reproduce(
     at_once: int = DEFAULT_SLOTS,
     agent: Provider | None = None,
     agent_budget: AgentBudget | None = None,
+    repair_budget: RepairBudget | None = None,
+    investigation_id: str | None = None,
 ) -> Investigation:
     """After the failure was reproduced, runs the plan's experiments and then verifies the repairs.
-    With `agent`, that model investigates instead of following a plan.
-    If it wasn't, there is nothing to compare them with, so neither happens."""
+    With `agent`, that model investigates instead of following a plan. With `repair_budget` as well,
+    it then looks for a repair.
+    If it wasn't, there is nothing to compare them with, so neither happens.
+    A caller that wants to follow the events chooses the id with new_id()."""
     known = {hypothesis.id for hypothesis in plan.hypotheses} if plan else set()
-    for repair in repairs.repairs if repairs else ():
-        if repair.hypothesis_id and repair.hypothesis_id not in known:
-            raise UserError(f"A repair names the hypothesis {repair.hypothesis_id}, but there is none.")
+    for given_repair in repairs.repairs if repairs else ():
+        if given_repair.hypothesis_id and given_repair.hypothesis_id not in known:
+            raise UserError(f"A repair names the hypothesis {given_repair.hypothesis_id}, but there is none.")
     with freeze_repo(path) as repo:
         for warning in repo.warnings:
             log(f"Note: {warning}")
@@ -122,7 +131,9 @@ async def reproduce(
         slots = await open_slots(limits, RUNS)
         image_id = await docker_ok("image", "inspect", "--format", "{{.Id}}", image)
 
-        work = _Reproduction(repo, profile, contract, image_id, store, slots, log)
+        work = _Reproduction(
+            repo, profile, contract, image_id, store, slots, log, investigation_id or new_id()
+        )
         log(f"Investigation {work.id}")
         work.record(
             "investigation_started",
@@ -161,10 +172,11 @@ async def reproduce(
                     log=log,
                 )
             if agent and baseline:
+                first = next(run for run in runs if run.fingerprint)
                 await diagnose(
                     agent,
                     baseline,
-                    next(run for run in runs if run.fingerprint),
+                    first,
                     work.recorder,
                     budget=budget or ExperimentBudget(),
                     agent_budget=agent_budget or AgentBudget(),
@@ -172,6 +184,10 @@ async def reproduce(
                     at_once=at_once,
                     log=log,
                 )
+                if repair_budget:
+                    await repair(
+                        agent, baseline, first, work.recorder, budget=repair_budget, limits=limits, log=log
+                    )
             if repairs and baseline:
                 await verify_repairs(repairs, baseline, work.recorder, limits=limits, log=log)
         except asyncio.CancelledError:
@@ -196,8 +212,9 @@ class _Reproduction:
         store: EventStore,
         slots: SandboxSlots,
         log: Callable[[str], None],
+        investigation_id: str,
     ) -> None:
-        self.id = new_id()
+        self.id = investigation_id
         self.repo, self.profile, self.contract, self.image_id = repo, profile, contract, image_id
         self.recorder = Recorder(store, self.id)
         self.record = self.recorder.record

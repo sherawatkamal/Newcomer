@@ -1,0 +1,399 @@
+
+Cause not found within the limits. All 250000 tokens of the budget were used.
+
+  [x] Failure reproduced in 2 new containers
+  [ ] Diagnosis supported by experiments
+  [ ] Cause confirmed by a change that removed the failure
+  [ ] Repairs proposed: 0
+  [ ] Failure gone in another new container, with the saved patch
+  [ ] What worked before still works
+  [ ] No checks of the behavior (--accept)
+
+  Command    python -c "import datetime as dt, humanize; assert
+             humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191
+             years, 9 months and 10 days'"
+  Setup      python -m pip install -e '.[tests]'
+  Expected   OverflowError
+  Error      OverflowError: date value out of range
+  At         src/humanize/time.py:66, in _abs_timedelta
+  Run 1      failed, exit code 1
+  Run 2      failed, exit code 1
+  Ran on     Python 3.14.11, Debian GNU/Linux 13 (trixie), aarch64
+  Compared   same. The exit code, the errors, their messages and places are the
+             same.
+
+  Diagnosis  none
+  Agent      qwen3.5:9b: 27 replies, 4 changes in 4 rounds, 4 observations, 1
+             refused calls, 244748 tokens read and 6636 written, 330 of 366 s
+             in the model
+
+  H1         The _abs_timedelta function uses now as a reference point, which
+             overflows when delta is too large (beyond ~262,000 days in either
+             direction).
+             -> supported. exp1 came out as predicted.
+    exp1     look: python -c "import datetime as dt; from src.humanize.time
+             import _abs_timedelta;
+             print(_abs_timedelta(dt.timedelta(days=-100)))" => observed,
+             prediction met. The observation came out as predicted.
+    exp2     look: python -c "import datetime as dt; from src.humanize.time
+             import _abs_timedelta;
+             print(_abs_timedelta(dt.timedelta(days=-800_000)))" => observed,
+             prediction met. The observation came out as predicted.
+
+  H2         The function should check if the intermediate date would be in
+             range before attempting the calculation, and handle large
+             timedeltas differently.
+             -> weakened. exp3 came out against the prediction. That speaks
+             against what was tried, not against every form of this hypothesis.
+    exp3     edit src/humanize/time.py: 'if delta.days < 0: now = _now() return
+             now - (now + [...]' -> 'if delta.days < 0: now = _now() test_date
+             = now + [...]' => original failure, prediction contradicted. The
+             original failure is still there. The opposite was predicted.
+    exp4     edit src/humanize/time.py: 'if delta.days < 0: now = _now() return
+             now - (now + [...]' -> 'if delta.days < 0: now = _now() if
+             abs(delta.days) > [...]' => different failure, prediction
+             undecided. It fails in another way than before. The error [...]
+
+  H3         The datetime range limitation is a Python constraint that cannot
+             be worked around without changing the algorithm.
+             -> proposed. No experiment has decided it.
+
+  H4         The _abs_timedelta function should compute the absolute value
+             directly from timedelta components without using now as a
+             reference point.
+             -> proposed. No experiment has decided it.
+    exp5     edit src/humanize/time.py: 'if delta.days < 0: now = _now() return
+             now - (now + [...]' -> 'if delta.days < 0: return [...]' =>
+             different failure, prediction undecided. It fails in another way
+             than before. The error type differs. A different failure may [...]
+    exp6     edit src/humanize/time.py: 'if delta.days < 0: now = _now() return
+             now - (now + [...]' -> 'if delta.days < 0: import datetime as dt
+             return [...]' => different failure, prediction undecided. It fails
+             in another way than before. The error type differs. A [...]
+    exp7     look: python -c "import datetime as dt; from src.humanize.time
+             import precisedelta; result =
+             precisedelta(dt.timedelta(days=-800_000)); print(repr(result))" =>
+             insufficient evidence, prediction undecided. The observation [...]
+    exp8     edit src/humanize/time.py: 'if delta.days < 0: now = _now() return
+             now - (now + [...]' -> 'if delta.days < 0: import datetime as dt
+             return [...]' => duplicate, prediction undecided. exp6 already did
+             this for the same hypothesis and with the same prediction.
+    exp9     look: python -c "import datetime as dt; from src.humanize.time
+             import precisedelta; result =
+             precisedelta(dt.timedelta(days=-800_000)); print(repr(result))" =>
+             insufficient evidence, prediction undecided. exp7 already [...]
+    exp10    look: python -c "import datetime as dt; from src.humanize.time
+             import precisedelta; result =
+             precisedelta(dt.timedelta(days=-800_000)); print(result)" =>
+             insufficient evidence, prediction undecided. The observation [...]
+    exp11    edit src/humanize/time.py: 'if delta.days < 0: now = _now() return
+             now - (now + [...]' -> 'if delta.days < 0: import datetime as dt
+             return [...]' => duplicate, prediction undecided. exp6 already did
+             this for the same hypothesis and with the same prediction.
+
+  Limits     An observation can support a hypothesis, but never prove a cause.
+             File checks compare the container before and after. They miss a
+             file that was changed and changed back, and don't judge changes
+             outside the repo, such as in an installed test runner.
+
+  Everything recorded: newcomer investigate --show inv-20261225-102636-98fe14 --database ~/.newcomer/evaluations/stage51/humanize-dev.db
+
+Events
+
+   1  15:26:36  investigation_started       humanize
+   2  15:26:36  profile_recorded
+   3  15:26:36  contract_frozen             a6a847ff94221caabba773ebe11032c6f06c28a5de1e8a3959dcebf935d1b764
+   4  15:26:37  run_started                 run 1: newcomer-e6b6d262a5d0
+   5  15:26:37  run_started                 run 2: newcomer-4f79cba4466b
+   6  15:26:37  command_started             run 2: python -m pip install -e '.[tests]'
+   7  15:26:37  command_started             run 1: python -m pip install -e '.[tests]'
+   8  15:26:46  command_finished            run 2: run2-setup1: exit 0, 8.41 s
+   9  15:26:46  command_finished            run 1: run1-setup1: exit 0, 8.83 s
+  10  15:26:46  environment_recorded        run 2:
+  11  15:26:46  command_started             run 2: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+  12  15:26:46  command_finished            run 2: run2-target: exit 1, 0.08 s
+  13  15:26:46  failure_fingerprinted       run 2: python_error, 1 failure(s)
+  14  15:26:47  environment_recorded        run 1:
+  15  15:26:47  command_started             run 1: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+  16  15:26:47  run_finished                run 2: failed
+  17  15:26:47  command_finished            run 1: run1-target: exit 1, 0.1 s
+  18  15:26:47  failure_fingerprinted       run 1: python_error, 1 failure(s)
+  19  15:26:47  run_finished                run 1: failed
+  20  15:26:47  runs_compared               same
+  21  15:26:48  agent_started
+  22  15:26:48  preparation_started         newcomer-f88a03e939e1
+  23  15:26:48  command_started             prepare: python -m pip install -e '.[tests]'
+  24  15:26:57  command_finished            prepare: prepare-setup1: exit 0, 8.82 s
+  25  15:26:58  environment_recorded        prepare:
+  26  15:27:01  environment_prepared        newcomer-prepared:5884bd7f688d
+  27  15:27:02  control_started             newcomer-794ebe1b45be
+  28  15:27:02  command_started             control: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+  29  15:27:02  command_finished            control: control-target: exit 1, 0.07 s
+  30  15:27:03  control_finished            same
+  31  15:27:03  model_requested             reply 1
+  32  15:27:24  model_replied               reply 1: read_file, 21.1 s
+  33  15:27:24  file_inspected              src/humanize/time.py, lines 50 to 100
+  34  15:27:24  model_requested             reply 2
+  35  15:27:33  model_replied               reply 2: read_file, 8.8 s
+  36  15:27:33  file_inspected              src/humanize/time.py, lines 1 to 49
+  37  15:27:33  model_requested             reply 3
+  38  15:27:46  model_replied               reply 3: propose_hypotheses, 13.5 s
+  39  15:27:46  hypothesis_proposed         H1: The _abs_timedelta function uses now as a reference point, which overflows when delta is too large (beyond ~262,000 days in either direction).
+  40  15:27:46  hypothesis_proposed         H2: The function should check if the intermediate date would be in range before attempting the calculation, and handle large timedeltas differently.
+  41  15:27:46  hypothesis_proposed         H3: The datetime range limitation is a Python constraint that cannot be worked around without changing the algorithm.
+  42  15:27:46  model_requested             reply 4
+  43  15:27:55  model_replied               reply 4: observe, observe, 8.9 s
+  44  15:27:55  tool_call_refused           observe: observe also needs what you expect to see: expect_contains, expect_lacks or expect_exit_code.
+  45  15:27:55  experiment_scheduled        exp1: for H1
+  46  15:27:56  experiment_started          exp1: newcomer-ae926064683f, waited 0.002 s
+  47  15:27:56  command_started             exp1: python -c "import datetime as dt; from src.humanize.time import _abs_timedelta; print(_abs_timedelta(dt.timedelta(days=-100)))"
+  48  15:27:56  command_finished            exp1: exp1-observation: exit 0, 0.07 s
+  49  15:27:56  observation_recorded        exp1: The observation came out as predicted.
+  50  15:27:57  experiment_completed        exp1: observed, 2.002 s
+  51  15:27:57  hypothesis_status_updated   H1: proposed -> supported
+  52  15:27:57  model_requested             reply 5
+  53  15:28:02  model_replied               reply 5: observe, 4.3 s
+  54  15:28:02  experiment_scheduled        exp2: for H1
+  55  15:28:02  experiment_started          exp2: newcomer-d356c0ec8386, waited 0.001 s
+  56  15:28:02  command_started             exp2: python -c "import datetime as dt; from src.humanize.time import _abs_timedelta; print(_abs_timedelta(dt.timedelta(days=-800_000)))"
+  57  15:28:02  command_finished            exp2: exp2-observation: exit 1, 0.08 s
+  58  15:28:02  observation_recorded        exp2: The observation came out as predicted.
+  59  15:28:03  experiment_completed        exp2: observed, 1.36 s
+  60  15:28:03  model_requested             reply 6
+  61  15:28:12  model_replied               reply 6: test_change, 8.7 s
+  62  15:28:12  experiment_scheduled        exp3: for H2
+  63  15:28:12  experiment_started          exp3: newcomer-e8673aa21250, waited 0.001 s
+  64  15:28:12  intervention_applied        exp3: edited src/humanize/time.py
+  65  15:28:13  command_started             exp3: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+  66  15:28:13  command_finished            exp3: exp3-target: exit 1, 0.07 s
+  67  15:28:13  observation_recorded        exp3: OverflowError: date value out of range
+  68  15:28:14  experiment_completed        exp3: original_failure, 2.034 s
+  69  15:28:14  hypothesis_status_updated   H2: proposed -> weakened
+  70  15:28:14  model_requested             reply 7
+  71  15:28:33  model_replied               reply 7: test_change, 18.5 s
+  72  15:28:33  investigation_replanned     round 2, after exp3: original_failure, prediction contradicted
+  73  15:28:33  experiment_scheduled        exp4: for H2
+  74  15:28:33  experiment_started          exp4: newcomer-747905a6fa07, waited 0.001 s
+  75  15:28:34  intervention_applied        exp4: edited src/humanize/time.py
+  76  15:28:35  command_started             exp4: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+  77  15:28:35  command_finished            exp4: exp4-target: exit 1, 0.08 s
+  78  15:28:35  observation_recorded        exp4: AssertionError:
+  79  15:28:36  experiment_completed        exp4: different_failure, 2.811 s
+  80  15:28:36  model_requested             reply 8
+  81  15:28:43  model_replied               reply 8: read_file, 7.7 s
+  82  15:28:43  file_inspected              src/humanize/time.py, lines 400 to 500
+  83  15:28:43  model_requested             reply 9
+  84  15:28:49  model_replied               reply 9: read_file, 5.7 s
+  85  15:28:49  model_requested             reply 10
+  86  15:28:51  model_replied               reply 10: read_file, 2.2 s
+  87  15:28:51  file_inspected              src/humanize/time.py, lines 501 to 600
+  88  15:28:51  model_requested             reply 11
+  89  15:29:21  model_replied               reply 11: propose_hypotheses, 29.4 s
+  90  15:29:21  hypothesis_proposed         H4: The _abs_timedelta function should compute the absolute value directly from timedelta components without using now as a reference point.
+  91  15:29:21  model_requested             reply 12
+  92  15:29:31  model_replied               reply 12: test_change, 10.0 s
+  93  15:29:31  investigation_replanned     round 3, after exp4: different_failure, prediction undecided. Then proposed H4
+  94  15:29:31  experiment_scheduled        exp5: for H4
+  95  15:29:32  experiment_started          exp5: newcomer-e03cc566f819, waited 0.002 s
+  96  15:29:32  intervention_applied        exp5: edited src/humanize/time.py
+  97  15:29:33  command_started             exp5: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+  98  15:29:33  command_finished            exp5: exp5-target: exit 1, 0.08 s
+  99  15:29:33  observation_recorded        exp5: NameError: name 'dt' is not defined
+ 100  15:29:34  experiment_completed        exp5: different_failure, 2.905 s
+ 101  15:29:34  model_requested             reply 13
+ 102  15:29:38  model_replied               reply 13: read_file, 4.8 s
+ 103  15:29:38  model_requested             reply 14
+ 104  15:29:41  model_replied               reply 14: read_file, 2.8 s
+ 105  15:29:41  model_requested             reply 15
+ 106  15:29:43  model_replied               reply 15: read_file, 1.9 s
+ 107  15:29:43  model_requested             reply 16
+ 108  15:30:16  model_replied               reply 16: read_file, 32.8 s
+ 109  15:30:16  file_inspected              src/humanize/time.py, lines 1 to 55
+ 110  15:30:16  model_requested             reply 17
+ 111  15:30:20  model_replied               reply 17: read_file, 4.1 s
+ 112  15:30:20  file_inspected              src/humanize/time.py, lines 60 to 75
+ 113  15:30:20  model_requested             reply 18
+ 114  15:30:28  model_replied               reply 18: test_change, 7.7 s
+ 115  15:30:28  investigation_replanned     round 4, after exp5: different_failure, prediction undecided
+ 116  15:30:28  experiment_scheduled        exp6: for H4
+ 117  15:30:29  experiment_started          exp6: newcomer-425c7a7e3cf1, waited 0.003 s
+ 118  15:30:29  intervention_applied        exp6: edited src/humanize/time.py
+ 119  15:30:30  command_started             exp6: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+ 120  15:30:30  command_finished            exp6: exp6-target: exit 1, 0.08 s
+ 121  15:30:30  observation_recorded        exp6: AssertionError:
+ 122  15:30:31  experiment_completed        exp6: different_failure, 2.854 s
+ 123  15:30:31  model_requested             reply 19
+ 124  15:30:37  model_replied               reply 19: read_file, 6.0 s
+ 125  15:30:37  model_requested             reply 20
+ 126  15:30:39  model_replied               reply 20: read_file, 1.7 s
+ 127  15:30:39  file_inspected              src/humanize/time.py, lines 76 to 120
+ 128  15:30:39  model_requested             reply 21
+ 129  15:30:47  model_replied               reply 21: read_file, 8.4 s
+ 130  15:30:47  file_inspected              src/humanize/time.py, lines 490 to 560
+ 131  15:30:47  model_requested             reply 22
+ 132  15:31:08  model_replied               reply 22: observe, 20.9 s
+ 133  15:31:08  experiment_scheduled        exp7: for H4
+ 134  15:31:09  experiment_started          exp7: newcomer-5a4950a4caf9, waited 0.001 s
+ 135  15:31:09  command_started             exp7: python -c "import datetime as dt; from src.humanize.time import precisedelta; result = precisedelta(dt.timedelta(days=-800_000)); print(repr(result))"
+ 136  15:31:09  command_finished            exp7: exp7-observation: exit 1, 0.08 s
+ 137  15:31:09  observation_recorded        exp7: The observation itself failed with exit code 1, which was not predicted. So its output decides nothing.
+ 138  15:31:10  experiment_completed        exp7: insufficient_evidence, 1.777 s
+ 139  15:31:10  model_requested             reply 23
+ 140  15:31:59  model_replied               reply 23: test_change, 49.0 s
+ 141  15:31:59  experiment_scheduled        exp8: for H4
+ 142  15:31:59  experiment_completed        exp8: duplicate, 0.0 s
+ 143  15:31:59  model_requested             reply 24
+ 144  15:32:01  model_replied               reply 24: read_output, 2.4 s
+ 145  15:32:01  output_inspected            exp6-target
+ 146  15:32:01  model_requested             reply 25
+ 147  15:32:19  model_replied               reply 25: observe, 17.3 s
+ 148  15:32:19  experiment_scheduled        exp9: for H4
+ 149  15:32:19  experiment_completed        exp9: insufficient_evidence, 0.0 s
+ 150  15:32:19  model_requested             reply 26
+ 151  15:32:28  model_replied               reply 26: observe, 9.3 s
+ 152  15:32:28  experiment_scheduled        exp10: for H4
+ 153  15:32:29  experiment_started          exp10: newcomer-b8d2703470b9, waited 0.001 s
+ 154  15:32:29  command_started             exp10: python -c "import datetime as dt; from src.humanize.time import precisedelta; result = precisedelta(dt.timedelta(days=-800_000)); print(result)"
+ 155  15:32:30  command_finished            exp10: exp10-observation: exit 1, 0.18 s
+ 156  15:32:30  observation_recorded        exp10: The observation itself failed with exit code 1, which was not predicted. So its output decides nothing.
+ 157  15:32:31  experiment_completed        exp10: insufficient_evidence, 2.715 s
+ 158  15:32:31  model_requested             reply 27
+ 159  15:32:53  model_replied               reply 27: test_change, 21.7 s
+ 160  15:32:53  experiment_scheduled        exp11: for H4
+ 161  15:32:53  experiment_completed        exp11: duplicate, 0.0 s
+ 162  15:32:53  diagnosis_recorded          budget_exhausted
+ 163  15:32:53  repair_ended                not_started. There is no diagnosis that the experiments support.
+ 164  15:32:53  finished                    reproduced
+
+Output of run1-target: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+
+    1| Traceback (most recent call last):
+    2|   File "<string>", line 1, in <module>
+    3|     import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'
+    4|                                             ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    5|   File "/work/repo/src/humanize/time.py", line 551, in precisedelta
+    6|     date, delta = _date_and_delta(value, precise=True)
+    7|                   ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+    8|   File "/work/repo/src/humanize/time.py", line 94, in _date_and_delta
+    9|     return date, _abs_timedelta(delta)
+   10|                  ~~~~~~~~~~~~~~^^^^^^^
+   11|   File "/work/repo/src/humanize/time.py", line 66, in _abs_timedelta
+   12|     return now - (now + delta)
+   13|                   ~~~~^~~~~~~
+   14| OverflowError: date value out of range
+
+Output of run2-target: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+
+    1| Traceback (most recent call last):
+    2|   File "<string>", line 1, in <module>
+    3|     import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'
+    4|                                             ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    5|   File "/work/repo/src/humanize/time.py", line 551, in precisedelta
+    6|     date, delta = _date_and_delta(value, precise=True)
+    7|                   ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+    8|   File "/work/repo/src/humanize/time.py", line 94, in _date_and_delta
+    9|     return date, _abs_timedelta(delta)
+   10|                  ~~~~~~~~~~~~~~^^^^^^^
+   11|   File "/work/repo/src/humanize/time.py", line 66, in _abs_timedelta
+   12|     return now - (now + delta)
+   13|                   ~~~~^~~~~~~
+   14| OverflowError: date value out of range
+
+Output of exp1-observation: python -c "import datetime as dt; from src.humanize.time import _abs_timedelta; print(_abs_timedelta(dt.timedelta(days=-100)))"
+
+    1| 100 days, 0:00:00
+
+Output of exp2-observation: python -c "import datetime as dt; from src.humanize.time import _abs_timedelta; print(_abs_timedelta(dt.timedelta(days=-800_000)))"
+
+    1| Traceback (most recent call last):
+    2|   File "<string>", line 1, in <module>
+    3|     import datetime as dt; from src.humanize.time import _abs_timedelta; print(_abs_timedelta(dt.timedelta(days=-800_000)))
+    4|                                                                                ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    5|   File "/work/repo/src/humanize/time.py", line 66, in _abs_timedelta
+    6|     return now - (now + delta)
+    7|                   ~~~~^~~~~~~
+    8| OverflowError: date value out of range
+
+Output of exp3-target: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+
+    1| Traceback (most recent call last):
+    2|   File "<string>", line 1, in <module>
+    3|     import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'
+    4|                                             ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    5|   File "/work/repo/src/humanize/time.py", line 554, in precisedelta
+    6|     date, delta = _date_and_delta(value, precise=True)
+    7|                   ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+    8|   File "/work/repo/src/humanize/time.py", line 97, in _date_and_delta
+    9|     return date, _abs_timedelta(delta)
+   10|                  ~~~~~~~~~~~~~~^^^^^^^
+   11|   File "/work/repo/src/humanize/time.py", line 66, in _abs_timedelta
+   12|     test_date = now + delta
+   13|                 ~~~~^~~~~~~
+   14| OverflowError: date value out of range
+
+Output of exp4-target: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+
+    1| Traceback (most recent call last):
+    2|   File "<string>", line 1, in <module>
+    3|     import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'
+    4|                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    5| AssertionError
+
+Output of exp5-target: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+
+    1| Traceback (most recent call last):
+    2|   File "<string>", line 1, in <module>
+    3|     import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'
+    4|                                             ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    5|   File "/work/repo/src/humanize/time.py", line 550, in precisedelta
+    6|     date, delta = _date_and_delta(value, precise=True)
+    7|                   ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+    8|   File "/work/repo/src/humanize/time.py", line 93, in _date_and_delta
+    9|     return date, _abs_timedelta(delta)
+   10|                  ~~~~~~~~~~~~~~^^^^^^^
+   11|   File "/work/repo/src/humanize/time.py", line 65, in _abs_timedelta
+   12|     return dt.timedelta(microseconds=delta.total_seconds() * -1)
+   13|            ^^
+   14| NameError: name 'dt' is not defined
+
+Output of exp6-target: python -c "import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'"
+
+    1| Traceback (most recent call last):
+    2|   File "<string>", line 1, in <module>
+    3|     import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'
+    4|                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    5| AssertionError
+
+Output of exp7-observation: python -c "import datetime as dt; from src.humanize.time import precisedelta; result = precisedelta(dt.timedelta(days=-800_000)); print(repr(result))"
+
+    1| Traceback (most recent call last):
+    2|   File "<string>", line 1, in <module>
+    3|     import datetime as dt; from src.humanize.time import precisedelta; result = precisedelta(dt.timedelta(days=-800_000)); print(repr(result))
+    4|                                                                                 ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    5|   File "/work/repo/src/humanize/time.py", line 551, in precisedelta
+    6|     date, delta = _date_and_delta(value, precise=True)
+    7|                   ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+    8|   File "/work/repo/src/humanize/time.py", line 94, in _date_and_delta
+    9|     return date, _abs_timedelta(delta)
+   10|                  ~~~~~~~~~~~~~~^^^^^^^
+   11|   File "/work/repo/src/humanize/time.py", line 66, in _abs_timedelta
+   12|     return now - (now + delta)
+   13|                   ~~~~^~~~~~~
+   14| OverflowError: date value out of range
+
+Output of exp10-observation: python -c "import datetime as dt; from src.humanize.time import precisedelta; result = precisedelta(dt.timedelta(days=-800_000)); print(result)"
+
+    1| Traceback (most recent call last):
+    2|   File "<string>", line 1, in <module>
+    3|     import datetime as dt; from src.humanize.time import precisedelta; result = precisedelta(dt.timedelta(days=-800_000)); print(result)
+    4|                                                                                 ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    5|   File "/work/repo/src/humanize/time.py", line 551, in precisedelta
+    6|     date, delta = _date_and_delta(value, precise=True)
+    7|                   ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+    8|   File "/work/repo/src/humanize/time.py", line 94, in _date_and_delta
+    9|     return date, _abs_timedelta(delta)
+   10|                  ~~~~~~~~~~~~~~^^^^^^^
+   11|   File "/work/repo/src/humanize/time.py", line 66, in _abs_timedelta
+   12|     return now - (now + delta)
+   13|                   ~~~~^~~~~~~
+   14| OverflowError: date value out of range

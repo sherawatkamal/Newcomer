@@ -12,12 +12,11 @@ import re
 import shlex
 import tomllib
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any, Literal
 
 from newcomer.investigate.schemas import (
     Edit,
-    Intervene,
     Proposal,
     ReproductionSpec,
     SetVariable,
@@ -154,8 +153,6 @@ class Policy:
     # --- Before anything runs ---
 
     def check_proposal(self, proposal: Proposal) -> list[Violation]:
-        if not isinstance(proposal.action, Intervene):
-            return []
         changes = proposal.action.changes
         found = [
             Violation(when="proposal", reason=f"The variable {change.name} may not be set: {reason}.")
@@ -247,9 +244,13 @@ class Policy:
         *,
         when: When,
         observing: bool = False,
+        already: Mapping[str, FileInContainer | None] | None = None,
         usual: Collection[str] = (),
     ) -> list[Violation]:
-        """`usual` lists new files that the failing command also makes without any change."""
+        """`usual` lists new files that the failing command also makes without any change.
+
+        `already` has the files that an observation's own changes left, as they were before its command.
+        """
         if not found.complete:
             return [Violation(when=when, reason="Too many files changed to check them all.")]
         violations: dict[str, Violation] = {}
@@ -297,6 +298,8 @@ class Policy:
             if observing and any(
                 p == path or (change.kind == "D" and p.startswith(f"{path}/")) for p in self._tracked
             ):
+                if already and path in already and await look_at(f"{REPO_DIR}/{path}") == already[path]:
+                    continue
                 add(path, f"An observation may not change anything, but {path} was changed.")
         return list(violations.values())
 
@@ -348,6 +351,9 @@ class Policy:
 
         return violations + await self.check_changes(FileChanges(new, found.complete), nothing, when=when)
 
+    def is_tracked(self, path: str) -> bool:
+        return path in self._tracked
+
     def changed_files(self, found: FileChanges) -> list[str]:
         """The files of the project that changed, without folders, caches and packages."""
         paths = []
@@ -384,21 +390,25 @@ def _why_refused(change: SetVariable) -> str:
 def _scripts_named_by(contract: ReproductionSpec, tracked: frozenset[str]) -> frozenset[str]:
     """Shell scripts and build files that the contract's commands run.
 
-    A program such as "python app.py" is not protected: it is what may need a repair.
+    A program such as "python app.py" is not protected: it is what may need a repair. But what only a
+    check of the behavior names is the check itself.
     """
     named = set()
-    for command in (contract.command, *contract.regression):
+    programs: set[str] = set()
+    checks: set[str] = set()
+    for command in (contract.command, *contract.regression, *contract.acceptance):
         try:
             words = shlex.split(command, comments=True)
         except ValueError:
             words = command.split()
         paths = {posixpath.normpath(posixpath.join(contract.folder, word)) for word in words}
+        (checks if command in contract.acceptance else programs).update(paths & tracked)
         named |= {
             p for p in paths & tracked if re.search(r"\.(sh|bash)$", p) or "." not in posixpath.basename(p)
         }
         if {"make", "just", "task"} & {posixpath.basename(word) for word in words}:
             named |= {p for p in tracked if _BUILD_FILES.fullmatch(posixpath.basename(p).lower())}
-    return frozenset(named)
+    return frozenset(named | (checks - programs))
 
 
 def shell_state(variables: str, functions: str) -> tuple[dict[str, str], str]:
@@ -416,15 +426,10 @@ def check_shell(
 ) -> list[Violation]:
     """A function or variable left behind could replace the failing command without touching a file."""
     declared = set()
-    if isinstance(proposal.action, Intervene):
-        for change in proposal.action.changes:
-            declared |= (
-                {change.name}
-                if change.kind == "variable"
-                else {"PATH"}
-                if change.kind == "runtime"
-                else set()
-            )
+    for change in proposal.action.changes:
+        declared |= (
+            {change.name} if change.kind == "variable" else {"PATH"} if change.kind == "runtime" else set()
+        )
     found = []
     if before[1] != after[1]:
         found.append("The shell's functions changed, and one could replace the failing command.")

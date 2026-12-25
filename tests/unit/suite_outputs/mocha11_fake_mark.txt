@@ -1,0 +1,13 @@
+
+> sample@1.0.0 test
+> mocha noisy
+
+
+
+  Noise
+    ✔ not a test
+    ✔ prints like the reporter
+    ✔ works
+
+
+  2 passing (1ms)

@@ -15,12 +15,14 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Literal
 
 from newcomer.investigate.commands import ContainerCommands, Recorder
 from newcomer.investigate.experiments import Baseline, NotAppliedError, make_edit, read_shell
 from newcomer.investigate.fingerprint import compare, fingerprint
 from newcomer.investigate.policy import Policy
 from newcomer.investigate.schemas import (
+    CandidateSource,
     Check,
     Environment,
     Execution,
@@ -28,6 +30,7 @@ from newcomer.investigate.schemas import (
     RegressionBaseline,
     RepairCandidate,
     RepairPlan,
+    RepairProposal,
     SuiteComparison,
     SuiteRun,
     Verdict,
@@ -38,6 +41,7 @@ from newcomer.investigate.store import read_investigation
 from newcomer.investigate.suites import ASK_PYTEST, JUNIT_FILE, compare_suites, read_suite
 from newcomer.investigate.verdict import (
     ALWAYS,
+    check_acceptance,
     check_regression,
     check_setup,
     check_target,
@@ -84,7 +88,7 @@ class _Verification:
 
     def result(self, verdict: Verdict, reason: str) -> VerificationResult:
         limits = [*self.limits, *(limit for suite in self.suites for limit in suite.limits)]
-        if verdict in ("verified", "verified_without_regression_tests"):
+        if verdict in ("verified", "target_resolved"):
             limits += ALWAYS
         return VerificationResult(
             candidate_id=self.candidate.id,
@@ -112,25 +116,21 @@ async def verify_repairs(
     log: Callable[[str], None],
 ) -> list[VerificationResult]:
     """One after the other. The baseline is made once, and only if a candidate gets that far."""
-    contract = baseline.contract
-    commands = len(contract.setup) + 1 + len(contract.regression)
-    limits = replace(limits, lifetime_seconds=int(contract.timeout_seconds * commands) + 900)
-    verifier = _Verifier(baseline, recorder, await open_slots(limits, 1), log)
-    candidates = [
-        RepairCandidate(
-            id=f"fix{number}",
-            proposal=proposal,
-            snapshot_sha256=baseline.repo.sha256,
-            contract_sha256=contract.sha256,
-        )
-        for number, proposal in enumerate(plan.repairs, 1)
-    ]
-    for candidate in candidates:
-        recorder.record("repair_received", candidate=candidate)
+    verifier = await open_verifier(baseline, recorder, limits=limits, log=log)
+    candidates = [verifier.receive(proposal) for proposal in plan.repairs]
     return [await verifier.verify(candidate) for candidate in candidates]
 
 
-class _Verifier:
+async def open_verifier(
+    baseline: Baseline, recorder: Recorder, *, limits: SandboxLimits, log: Callable[[str], None]
+) -> "Verifier":
+    contract = baseline.contract
+    commands = len(contract.setup) + 1 + len(contract.regression) + len(contract.acceptance)
+    limits = replace(limits, lifetime_seconds=int(contract.timeout_seconds * commands) + 900)
+    return Verifier(baseline, recorder, await open_slots(limits, 1), log)
+
+
+class Verifier:
     def __init__(
         self, baseline: Baseline, recorder: Recorder, slots: SandboxSlots, log: Callable[[str], None]
     ) -> None:
@@ -138,7 +138,30 @@ class _Verifier:
         repo = baseline.repo
         self.policy = Policy(baseline.contract, [file.path for file in repo.files], repo.read)
         self._regression: _Measured | None = None
-        self._unusable = ""
+        self.unusable = ""
+        """Why nothing can be compared here, whatever the patch."""
+        self._received = 0
+
+    def receive(
+        self, proposal: RepairProposal, source: CandidateSource = "given", *, based_on: str = ""
+    ) -> RepairCandidate:
+        """Saved before anything of it runs."""
+        self._received += 1
+        candidate = RepairCandidate(
+            id=f"fix{self._received}",
+            proposal=proposal,
+            snapshot_sha256=self.baseline.repo.sha256,
+            contract_sha256=self.baseline.contract.sha256,
+            source=source,
+            based_on=based_on,
+        )
+        self.recorder.record("repair_received", candidate=candidate)
+        return candidate
+
+    async def check(
+        self, proposal: RepairProposal, source: CandidateSource, *, based_on: str
+    ) -> VerificationResult:
+        return await self.verify(self.receive(proposal, source, based_on=based_on))
 
     async def verify(self, candidate: RepairCandidate) -> VerificationResult:
         work = _Verification(candidate, self.baseline.base_image_id)
@@ -282,8 +305,8 @@ class _Verifier:
 
     async def _baseline(self) -> "_Measured":
         """The same commands without a patch, also from the base image. Made only once."""
-        if self._unusable:
-            raise _Unusable(self._unusable)
+        if self.unusable:
+            raise _Unusable(self.unusable)
         if self._regression:
             return self._regression
         contract = self.baseline.contract
@@ -297,7 +320,9 @@ class _Verifier:
                 measured = await self._measure(commands)
         except _SetupFailed as error:
             raise self._cannot_compare(f"the setup command {error.execution.command!r} failed") from None
-        target, regression = measured.suites[0], measured.suites[1:]
+        target = measured.suites[0]
+        first = 1 + len(contract.regression)
+        regression, acceptance = measured.suites[1:first], measured.suites[first:]
         execution, output = measured.target
         if target.problem:
             raise self._cannot_compare(f"the failing command did not finish: {target.problem}")
@@ -318,6 +343,7 @@ class _Verifier:
         measured.record = RegressionBaseline(
             target=target,
             regression=tuple(regression),
+            acceptance=tuple(acceptance),
             fingerprint=found,
             environment=measured.environment,
             limits=tuple(limits),
@@ -327,12 +353,13 @@ class _Verifier:
         return measured
 
     def _cannot_compare(self, why: str) -> _Unusable:
-        self._unusable = f"Without any patch, {why}, so there is nothing to compare with."
-        self.recorder.record("baseline_failed", reason=self._unusable)
-        return _Unusable(self._unusable)
+        self.unusable = f"Without any patch, {why}, so there is nothing to compare with."
+        self.recorder.record("baseline_failed", reason=self.unusable)
+        return _Unusable(self.unusable)
 
     async def _measure(self, commands: ContainerCommands, work: "_Verification | None" = None) -> "_Measured":
-        """Setup, failing command, regression commands. Exactly the same with and without a patch."""
+        """Setup, failing command, regression commands, checks of the behavior. Exactly the same with and
+        without a patch."""
         contract, sandbox = self.baseline.contract, commands.sandbox
         for command in contract.setup:
             execution, output = await commands.run("setup", command)
@@ -349,9 +376,14 @@ class _Verifier:
         )
         suites = []
         target = None
-        for command in (contract.command, *contract.regression):
+        everything: list[tuple[Literal["target", "regression", "acceptance"], str]] = [
+            ("target", contract.command),
+            *(("regression", command) for command in contract.regression),
+            *(("acceptance", command) for command in contract.acceptance),
+        ]
+        for role, command in everything:
             await sandbox.exec(f"rm -f {JUNIT_FILE}", timeout_seconds=20)
-            execution, output = await commands.run("target" if target is None else "regression", command)
+            execution, output = await commands.run(role, command)
             killed = await commands.out_of_memory() if execution.exit_code != 0 else ""
             suites.append(read_suite(execution, output, await _report(sandbox), killed))
             target = target or (execution, output)
@@ -390,6 +422,11 @@ class _Verifier:
             # The failing command itself is also compared, if it runs tests: others in it passed before.
             if number == 0 and one.level == "exit_code":
                 continue
+            if number > len(contract.regression):
+                check = check_acceptance(one, two)
+                work.checks.append(check)
+                self.recorder.record("acceptance_checked", repair=name, check=check, suite=two)
+                continue
             suite = compare_suites(one, two)
             work.suites.append(suite)
             check = check_regression(suite)
@@ -402,21 +439,25 @@ class _Verifier:
             work.checks.append(Check(name="policy", result="failed", detail=detail))
             for violation in work.violations:
                 self.recorder.record("policy_violation", repair=name, violation=violation)
-        return decide(work.checks, before.record)
+        return decide(work.checks, before.record, work.suites)
 
     def _update_hypothesis(self, candidate: RepairCandidate, result: VerificationResult) -> None:
         name = candidate.proposal.hypothesis_id
-        if not name or result.verdict not in ("verified", "verified_without_regression_tests"):
+        if not name or result.verdict not in ("verified", "target_resolved"):
             return
         known = read_investigation(self.recorder.store, self.recorder.id).hypotheses
         status = next((state.status for state in known if state.hypothesis.id == name), None)
-        if status and status != "repair_verified":
+        verified = result.verdict == "verified"
+        if status and status != "repair_verified" and (verified or status != "target_resolved"):
+            did = "made the failing command pass in a new container. That the rest works isn't fully shown."
+            if verified:
+                did = "met the contract in a new container."
             self.recorder.record(
                 "hypothesis_status_updated",
                 hypothesis=name,
                 before=status,
-                status="repair_verified",
-                reason=f"{candidate.id}, which is based on it, met the contract in a new container.",
+                status="repair_verified" if verified else "target_resolved",
+                reason=f"{candidate.id}, which is based on it, {did}",
                 because_of=candidate.id,
             )
 

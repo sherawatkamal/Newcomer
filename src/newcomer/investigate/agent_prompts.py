@@ -10,7 +10,8 @@ speak against you.
 
 HOW TO WORK
 1. Read the failure below. Look at the files that matter with read_file and
-   search_files. Do not read everything.
+   search_files. Search for a name first, then read the part you need. Do not read
+   a file from one end to the other.
 2. Call propose_hypotheses with two to four different explanations. Each must name
    a specific cause and be possible to prove wrong. Include the one you find most
    likely and at least one real alternative.
@@ -30,6 +31,8 @@ EXPERIMENTS
   never run it yourself, and you cannot change it. This is the strongest evidence.
 - observe runs one command that only looks, such as printing a file or a version.
   It must not change the project. It can support a hypothesis, but never prove it.
+  It sees the original project, or the project with an earlier change if you give builds_on.
+  Looking has a small limit of its own. Do not look for what the output already shows.
 - Test the cause you named. Change one thing at a time, and make the smallest
   change that would remove the cause. Hiding the failure proves nothing: do not
   delete the code that fails, and do not catch or ignore the error.
@@ -63,24 +66,39 @@ _HYPOTHESIS_ID = {"type": "string", "description": 'Such as "H1".'}
 INSPECT = [
     ToolSpec(
         "read_file",
-        "Shows part of a file of the project.",
+        "Shows part of a file of the project. "
+        "You get at least the whole function or class that a short part is in.",
         {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "Relative to the root of the project."},
                 "first_line": {"type": "integer", "description": "Where to start. 1 is the beginning."},
+                "last_line": {"type": "integer", "description": "Optional. Where to stop."},
             },
             "required": ["path"],
         },
     ),
     ToolSpec(
         "search_files",
-        "Finds the lines that contain a text in all files of the project. Not a pattern: exact text.",
-        {"type": "object", "properties": {"text": _TEXT}, "required": ["text"]},
+        "Finds the lines that contain a text in all files of the project. Not a pattern: exact text. If one "
+        "function or class of that name is found, it is shown too.",
+        {
+            "type": "object",
+            "properties": {
+                "text": _TEXT,
+                "path": {
+                    "type": "string",
+                    "description": "Optional: only this file. In a lock file, search for the name of a "
+                    "package: its whole entry is shown.",
+                },
+            },
+            "required": ["text"],
+        },
     ),
     ToolSpec(
         "read_output",
-        'Shows part of the saved output of an earlier command, such as "run1-target" or "exp1-target".',
+        'Shows part of the saved output of an earlier command, such as "run1-target", or of an experiment, '
+        'such as "exp1".',
         {
             "type": "object",
             "properties": {
@@ -211,6 +229,11 @@ EXPERIMENTS = [
                 "expect_contains": {"type": "string", "description": "Text that the output must contain."},
                 "expect_lacks": {"type": "string", "description": "Text that the output must not contain."},
                 "expect_exit_code": {"type": "integer"},
+                "builds_on": {
+                    "type": "string",
+                    "description": 'Optional. Id of an experiment made with test_change, such as "exp1": its '
+                    "changes are made first, so that you see what they do.",
+                },
             },
             "required": ["hypothesis_id", "command"],
         },

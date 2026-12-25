@@ -35,6 +35,7 @@ def read_suite(execution: Execution, output: str, junit: bytes | None, problem: 
         level: Literal["tests", "counts", "exit_code"],
         counts: SuiteCounts = SuiteCounts(),  # noqa: B008 (can't be changed)
         tests: Iterable[SuiteTest] = (),
+        names_missing: str = "",
     ) -> SuiteRun:
         return SuiteRun(
             command=execution.command,
@@ -44,6 +45,7 @@ def read_suite(execution: Execution, output: str, junit: bytes | None, problem: 
             counts=counts,
             tests=_numbered(tests),
             problem=problem or ("it took too long" if execution.timed_out else ""),
+            names_missing=names_missing,
         )
 
     lines = output.split("\n")
@@ -58,6 +60,16 @@ def read_suite(execution: Execution, output: str, junit: bytes | None, problem: 
             return result("tests", totals[0][0], named)
         if totals:
             return result("counts", _sum(totals), _failing(execution, output))
+    if mocha := _mocha_totals(lines):
+        tests = _mocha_spec(lines) if len(mocha) == 1 and not execution.truncated else None
+        if tests is not None and _agree(mocha[0], tests):
+            return result("tests", mocha[0][0], tests)
+        why = "part of its output is missing" if execution.truncated else "its output doesn't name each test"
+        return result("counts", _sum(mocha), _mocha_failures(lines), f"Mocha ran, but {why}")
+    if any(_MOCHA_LINE.match(line) for line in lines):
+        return result("exit_code", names_missing="Mocha ran, but its output has no totals")
+    if execution.exit_code == 0 and any(re.match(r"> (?:.*[ /])?mocha\b", line) for line in lines):
+        return result("exit_code", names_missing="Mocha ran, but its output doesn't name each test")
     return result("exit_code")
 
 
@@ -230,6 +242,106 @@ def _node_test(name: str, passed: bool, skipped: bool) -> SuiteTest:
     return SuiteTest(name=name, outcome=outcome, whole_file=whole_file)
 
 
+# --- Mocha ---
+
+_MOCHA_LINE = re.compile(r"(?P<indent>(?:  )+)(?:(?P<sign>[✔✓√-]) |(?P<number>\d+)\) )(?P<title>.+)$")
+_MOCHA_TOTAL = re.compile(r"  (\d+) (passing \(\d+(?:ms|s|m|h)\)|pending|failing)$")
+
+
+def _mocha_totals(lines: list[str]) -> list[Totals]:
+    """The same for every reporter that people read. It calls skipped tests pending as well."""
+    found: list[dict[str, int]] = []
+    for line in lines:
+        if match := _MOCHA_TOTAL.match(line):
+            what = match[2].split()[0]
+            if what == "passing":
+                found.append({})
+            if found:
+                found[-1].setdefault(what, int(match[1]))
+    return [
+        (SuiteCounts(passed=o["passing"], skipped=o.get("pending", 0), failed=o.get("failing", 0)), 0)
+        for o in found
+    ]
+
+
+def _mocha_failures(lines: list[str]) -> list[SuiteTest]:
+    """From the list at the end, which has the whole path of each failing test."""
+    start = next((n for n, line in enumerate(lines) if re.match(r"  \d+ failing$", line)), len(lines))
+    tests: list[SuiteTest] = []
+    for n in range(start, len(lines)):
+        match = re.match(r"  (\d+)\) (.+)$", lines[n])
+        if not match or int(match[1]) != len(tests) + 1:
+            continue
+        path = [match[2]]
+        for line in lines[n + 1 :]:
+            deeper = re.match(rf" {{{5 + 2 * len(path)}}}(\S.*)$", line)
+            if not deeper:
+                break
+            path.append(deeper[1])
+        if path[-1].endswith(":"):
+            tests.append(_mocha_test([*path[:-1], path[-1][:-1]], "failed"))
+    return tests
+
+
+def _mocha_test(path: list[str], outcome: How) -> SuiteTest:
+    # A hook that fails hides the tests after it, like a file that can't be loaded.
+    hook = outcome == "failed" and re.match(r'"(before|after)( all| each)" hook\b', path[-1]) is not None
+    return SuiteTest(name=" > ".join(path), outcome="could_not_run" if hook else outcome, whole_file=hook)
+
+
+def _mocha_spec(lines: list[str]) -> list[SuiteTest] | None:
+    """The default reporter. It prints the titles of suites without any sign, so text that a test prints
+    can look like one. None if it isn't certain to which suite each test belongs."""
+    end = next(n for n, line in enumerate(lines) if _MOCHA_TOTAL.match(line))
+    body = lines[:end]
+    tests: list[SuiteTest] = []
+    failing: list[SuiteTest] = []
+    parents: list[str] = []
+    odd = False
+    """Whether something indented was printed that is neither a suite nor a test."""
+    before = ""
+    """What the line before was: "" (empty), "mark", "suite" or "text"."""
+    for n, line in enumerate(body):
+        if not line.strip():
+            before = ""
+            continue
+        if match := _MOCHA_LINE.match(line):
+            depth = len(match["indent"]) // 2 - 1
+            if depth > len(parents):
+                return None
+            del parents[depth:]
+            title = re.sub(r" \(\d+ms\)$", "", match["title"])
+            if match["number"]:
+                failing.append(_mocha_test([*parents, match["title"]], "failed"))
+            else:
+                outcome: How = "skipped" if match["sign"] == "-" else "passed"
+                tests.append(_mocha_test([*parents, title], outcome))
+            before = "mark"
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        depth = indent // 2 - 1
+        following = next((x for x in body[n + 1 :] if x.startswith("  ")), "")
+        leads = len(following) - len(following.lstrip(" ")) == indent + 2
+        if indent < 2 or indent % 2 or not leads or depth > len(parents):
+            before, odd = "text", odd or indent >= 2
+            continue
+        # Mocha leaves a line empty before each outermost suite, except after tests outside of any.
+        first = not (parents or tests or failing or odd)
+        expected = (
+            first or before == "" or (before == "mark" and not parents)
+            if depth == 0
+            else before in ("mark", "suite")
+        )
+        if not expected:
+            before, odd = "text", True
+            continue
+        parents[depth:] = [line.strip()]
+        before = "suite"
+    if [test.name for test in failing] != [test.name for test in _mocha_failures(lines)]:
+        return None
+    return [*tests, *failing]
+
+
 # --- unittest ---
 
 
@@ -256,11 +368,42 @@ def _unittest_totals(lines: list[str]) -> list[Totals]:
 # --- With and without the patch ---
 
 
+def _why_unnamed(suite: SuiteRun) -> str:
+    """Why its tests can't be told apart, whatever ran them. Empty if they can."""
+    if suite.level == "tests":
+        return ""
+    if suite.names_missing:
+        return suite.names_missing
+    if suite.level == "counts":
+        return "its output doesn't name every test"
+    return "its output doesn't say which tests ran"
+
+
+def _changed_places(before: SuiteRun, after: SuiteRun) -> str:
+    """A name that several tests share, if one of them may now fail in the place of another."""
+
+    def outcomes(suite: SuiteRun) -> dict[str, list[str]]:
+        found: dict[str, list[str]] = {}
+        for test in suite.tests:
+            found.setdefault(re.sub(r" #\d+$", "", test.name), []).append(test.outcome)
+        return found
+
+    now = outcomes(after)
+    for name, old in outcomes(before).items():
+        if len(set(old)) > 1 and "passed" in old and set(now.get(name, ["missing"])) != {"passed"}:
+            return name
+    return ""
+
+
 def compare_suites(before: SuiteRun, after: SuiteRun) -> SuiteComparison:
-    """What passed must still pass. What failed before may go on failing."""
+    """What passed must still pass. What failed before may go on failing. "kept" needs the name and the
+    outcome of every test, from whichever runner. Less than that can show a regression, but not that there
+    is none."""
 
     def result(
-        kind: Literal["kept", "regressed", "unclear", "nothing_to_keep"], reason: str, **more: tuple[str, ...]
+        kind: Literal["kept", "regressed", "unclear", "nothing_to_keep", "unproven"],
+        reason: str,
+        **more: tuple[str, ...],
     ) -> SuiteComparison:
         return SuiteComparison(
             command=before.command, before=before, after=after, result=kind, reason=reason, **more
@@ -270,13 +413,16 @@ def compare_suites(before: SuiteRun, after: SuiteRun) -> SuiteComparison:
         return result("nothing_to_keep", f"It could not be used without the patch either: {before.problem}.")
     if after.problem:
         return result("unclear", f"With the patch, {after.problem}.")
+    unknown = _why_unnamed(before) or _why_unnamed(after)
+    one_by_one = "can't be compared one by one"
     if before.level == "exit_code":
         if before.exit_code != 0:
-            return result("nothing_to_keep", "It failed before, and doesn't say which parts passed.")
+            return result("unproven", f"It failed before too, and its tests {one_by_one}: {unknown}.")
         if after.exit_code != 0:
             return result("regressed", f"It passed before, and now fails with code {after.exit_code}.")
         limit = "Only its exit code could be compared."
-        return result("kept", "It passed before and still does.", limits=(limit,))
+        reason = f"It still ends with exit code 0, but its tests {one_by_one}: {unknown}."
+        return result("unproven", reason, limits=(limit,))
     if after.level == "exit_code" or (before.level, after.level) == ("tests", "counts"):
         if after.exit_code != 0 and before.exit_code == 0:
             return result("regressed", f"It passed before, and now fails with code {after.exit_code}.")
@@ -320,7 +466,7 @@ def compare_suites(before: SuiteRun, after: SuiteRun) -> SuiteComparison:
     if unseen:
         limits.append(f"Failing now, in files that could not be loaded before: {', '.join(unseen[:5])}.")
     if not by_name:
-        limits.append("Its runner names only failing tests, so the others were compared by number.")
+        limits.append("Its output doesn't name every test, so those that pass were compared by number.")
     if any(re.search(r" #\d+$", name) for name in old):
         limits.append("Some tests share a name, so one could have replaced another.")
     if regressions:
@@ -335,6 +481,13 @@ def compare_suites(before: SuiteRun, after: SuiteRun) -> SuiteComparison:
         return result("unclear", f"A test that failed before is gone: {vanished[0]}.", **details)
     if not before.counts.passed:
         return result("nothing_to_keep", "No test passed before.", limits=tuple(limits), **details)
+    if not by_name:
+        reason = f"Before, {before.counts.passed} tests passed, and now {after.counts.passed}. But they "
+        reason += f"{one_by_one}: {unknown}."
+        return result("unproven", reason, limits=tuple(limits), **details)
+    if name := _changed_places(before, after):
+        reason = f"Tests that share a name ended differently before, so they {one_by_one}: {name}."
+        return result("unproven", reason, limits=tuple(limits), **details)
     reason = f"All {before.counts.passed} tests that passed before still pass."
     if before.counts.passed == 1:
         reason = "The test that passed before still passes."
