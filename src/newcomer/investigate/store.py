@@ -123,6 +123,13 @@ class EventStore:
             for seq, at, kind, data in rows
         ]
 
+    def ids(self) -> list[str]:
+        """All investigations, the newest first."""
+        rows = self._db.execute(
+            "SELECT investigation_id FROM events WHERE seq = 1 ORDER BY at DESC, investigation_id DESC"
+        )
+        return [str(name) for (name,) in rows]
+
     def close(self) -> None:
         self._db.close()
 

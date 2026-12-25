@@ -22,6 +22,7 @@ from newcomer.cli_common import (
 from newcomer.errors import UserError
 from newcomer.investigate.report import exit_code, render_terminal, render_trace, to_json
 from newcomer.investigate.reproduce import Request, reproduce
+from newcomer.investigate.running import only_one
 from newcomer.investigate.schemas import (
     AgentBudget,
     ExperimentBudget,
@@ -96,6 +97,7 @@ async def _investigate(args: argparse.Namespace) -> int:
     try:
         async with AsyncExitStack() as stack:
             store = stack.enter_context(EventStore(args.database))
+            stack.enter_context(only_one(args.database))
             agent = (
                 await stack.enter_async_context(open_model(args, args.model))
                 if args.diagnose or args.fix

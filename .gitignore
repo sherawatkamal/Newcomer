@@ -7,6 +7,7 @@ __pycache__/
 build/
 dist/
 node_modules/
+src/newcomer/web/static/
 *.log
 .DS_Store
 

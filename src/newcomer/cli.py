@@ -154,9 +154,16 @@ def _investigate(argv: Sequence[str]) -> int:
     return investigate(argv)
 
 
+def _serve(argv: Sequence[str]) -> int:
+    from newcomer.web.command import serve
+
+    return serve(argv)
+
+
 _SUBCOMMANDS: dict[str, Callable[[Sequence[str]], int]] = {
     "report": _rebuild_report,
     "investigate": _investigate,
+    "serve": _serve,
 }
 """Anything else is the path of a repo to test, as in "newcomer path/to/repo"."""
 
@@ -175,7 +182,8 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "5 inconclusive. With --run: the command's own code. "
         "To rebuild a report from a saved log: newcomer report LOG. "
         "To reproduce a failing command: newcomer investigate --help. "
-        "To test a folder that is itself called report or investigate: newcomer ./report",
+        "To use the dashboard in a browser: newcomer serve. "
+        "To test a folder that is itself called report, investigate or serve: newcomer ./report",
         allow_abbrev=False,
     )
     parser.add_argument("path", help="root folder of a git repository")

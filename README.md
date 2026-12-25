@@ -232,6 +232,18 @@ contain a secret.
 The results and the output of the commands are saved on your computer, in
 `~/.newcomer/investigations.db`. `--show` with an investigation's ID shows one again.
 
+### Use the dashboard
+
+To start, watch and read investigations in a browser:
+
+```sh
+(cd dashboard && npm ci && npm run build)   # once, to build the pages
+uv run --extra web newcomer serve
+```
+
+It runs only on your computer, and only the link that it prints gives access. See [the dashboard's
+documentation](docs/dashboard.md).
+
 ## Safety
 
 The repo's code runs only inside the container, which gets no host folders, no

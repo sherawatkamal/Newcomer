@@ -94,6 +94,12 @@ accepted patches were right and none was `verified` (`docs/evaluations/stage51-r
   `grading.json`, which no agent may see.
 - `tests/live/investigate.py` evaluates the agent on the broken repos, with `--fix` the repair too. Its rubric is written before the
   runs, and results are never replaced.
+- `newcomer serve` (`src/newcomer/web/`, extra `web`) is the local dashboard: `docs/dashboard.md`. It starts
+  investigations through `reproduce()` and must not become a second engine. `views.py` decides every status; the
+  pages (`dashboard/`, React) only show it, and never show `target_resolved` as verified. It listens on
+  127.0.0.1 only, and `npm run build` there writes the pages into the package (git-ignored). `hatch_build.py` refuses
+  to build a package without them.
+- One investigation at a time for each database: the command line and the dashboard hold the lock of `running.py`.
 - In a container of the base image, `docker diff` lists every repo file as added. Compare
   protected files by content there (`Policy.check_copy`).
 - A proposal has no field for a status, a result, a limit or the failing command.
@@ -307,6 +313,7 @@ uv run pytest tests/docker    # real containers, no model calls; run the
                               # by themselves
 uv run python -m tests.live   # sample repos with the real model; only when asked
 uv run python -m tests.live.investigate FOLDER   # the same for investigate; only when asked
+(cd dashboard && npm run lint && npm test && npm run build)   # the pages; before uv build
 uv build                      # wheel and sdist in dist/
 ```
 

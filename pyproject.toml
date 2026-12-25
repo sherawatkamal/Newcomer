@@ -9,6 +9,7 @@ dependencies = [
     "packaging>=25",
     "pydantic>=2.12",
 ]
+optional-dependencies.web = ["fastapi>=0.168", "uvicorn>=0.58"]
 classifiers = [
   "Environment :: Console",
   "Operating System :: MacOS",
@@ -21,11 +22,18 @@ classifiers = [
 newcomer = "newcomer.cli:main"
 
 [dependency-groups]
-dev = ["mypy>=2.5", "pytest>=9.2", "ruff>=0.17"]
+dev = ["fastapi>=0.168", "hatchling>=1.27", "mypy>=2.5", "pytest>=9.2", "ruff>=0.17", "uvicorn>=0.58"]
 
 [build-system]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build]
+# The built pages of the dashboard. Git ignores them, but whoever installs the package needs them.
+artifacts = ["src/newcomer/web/static/**"]
+
+[tool.hatch.build.hooks.custom]
+# hatch_build.py: no package without those pages.
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/newcomer"]

@@ -112,6 +112,9 @@ async def reproduce(
     for given_repair in repairs.repairs if repairs else ():
         if given_repair.hypothesis_id and given_repair.hypothesis_id not in known:
             raise UserError(f"A repair names the hypothesis {given_repair.hypothesis_id}, but there is none.")
+    mode = "diagnose" if plan or agent else "reproduce"
+    if repairs or (agent and repair_budget):
+        mode = "repair"
     with freeze_repo(path) as repo:
         for warning in repo.warnings:
             log(f"Note: {warning}")
@@ -134,6 +137,7 @@ async def reproduce(
         work.record(
             "investigation_started",
             repo=repo.root.name,
+            mode=mode,
             snapshot_sha256=repo.sha256,
             notes=list(repo.warnings),
             containers_at_once=slots.plan.slots,
