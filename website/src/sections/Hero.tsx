@@ -1,43 +1,42 @@
-import { ArrowDown } from "lucide-react";
-import { GitHubLink, MaturityTag, PrimaryLink } from "../components/ui";
-import { site } from "../config/site";
+import { Boxes, HardDrive, Play, ShieldCheck } from "lucide-react";
+import { ProductPreview } from "../components/ProductPreview";
+import { GitHubLink, PrimaryLink, SecondaryLink, WIDTH } from "../components/ui";
+import { sampleTrace } from "../data/sample";
+
+const PRINCIPLES = [
+  { Icon: HardDrive, title: "Local-first", body: "Newcomer uploads none of your code" },
+  { Icon: Boxes, title: "Isolated execution", body: "Project code runs only in containers" },
+  { Icon: ShieldCheck, title: "Independent verification", body: "Patches are checked without a model" },
+];
 
 export function Hero() {
   return (
-    <section aria-labelledby="hero-title" className="mx-auto max-w-6xl px-5 pb-16 pt-16 md:px-8 md:pb-20 md:pt-24">
-      <h1 id="hero-title" className="display text-[2.6rem] sm:text-6xl lg:text-[5.25rem]">
-        AI debugging. <span className="sm:block">Backed by evidence.</span>
-      </h1>
-      <div className="mt-9 grid gap-10 lg:grid-cols-[minmax(0,6fr)_minmax(0,6fr)] lg:gap-16">
-        <div>
-          <p className="max-w-xl text-lg text-soft">
-            Newcomer reproduces a failing command in Docker, tests competing explanations in separate
-            containers, and checks every repair from scratch. The model runs on your own computer.
+    <section aria-labelledby="hero-title" className={`${WIDTH} pb-16 pt-10 md:pb-20 md:pt-14`}>
+      <div className="grid gap-12 lg:grid-cols-[minmax(0,9fr)_minmax(0,13fr)] lg:gap-14">
+        <div className="lg:pt-3">
+          <h1 id="hero-title" className="display text-[2.75rem] sm:text-6xl lg:text-[3.4rem] xl:text-[4.1rem]">
+            AI debugging. Backed by evidence.
+          </h1>
+          <p className="mt-6 max-w-lg text-lg text-soft">
+            Newcomer reproduces a failing command, tests competing explanations, and checks every repair from
+            scratch.
           </p>
-          <p className="mt-4 text-lg font-medium">Don&rsquo;t guess. Investigate. Verify.</p>
-          <div className="mt-8 flex flex-wrap gap-3">
-            <PrimaryLink href="#get-started">Get started <ArrowDown aria-hidden className="size-4" /></PrimaryLink>
-            <GitHubLink label="View GitHub" variant="button" />
+          <p className="mt-3 text-lg font-medium">Don&rsquo;t guess. Investigate. Verify.</p>
+          <div className="mt-7 flex flex-wrap items-center gap-3">
+            <PrimaryLink href="#demo"><Play aria-hidden className="size-4" /> Watch it work</PrimaryLink>
+            <SecondaryLink href="#quick-start">Get started</SecondaryLink>
           </div>
+          <p className="mt-4 text-[15px]"><GitHubLink label="View GitHub" /></p>
+          <ul className="mt-8 grid gap-4 border-t border-line pt-6 sm:grid-cols-3 lg:grid-cols-1 lg:gap-3">
+            {PRINCIPLES.map(({ Icon, title, body }) => (
+              <li key={title} className="grid grid-cols-[1.25rem_1fr] gap-x-3 text-[15px]">
+                <Icon aria-hidden className="mt-1 size-4.5 text-code" />
+                <p><span className="font-medium">{title}</span><span className="block text-sm text-soft">{body}</span></p>
+              </li>
+            ))}
+          </ul>
         </div>
-        <div className="self-end">
-          <div className="mb-3 flex flex-wrap items-center gap-3 text-sm text-soft">
-            <MaturityTag level={site.publishedToPyPI ? "implemented" : "planned"} />
-            {site.publishedToPyPI ? "One command, no install" : "How it will run once it is released"}
-          </div>
-          <pre className="whitespace-pre-wrap rounded-md border border-line bg-panel px-4 py-3.5 font-mono text-[13px] leading-6 [overflow-wrap:anywhere]">
-            <code>{site.plannedCommand}</code>
-          </pre>
-          {!site.publishedToPyPI && (
-            <p className="mt-3 text-sm text-soft">
-              Not on PyPI yet, so this doesn&rsquo;t work today.{" "}
-              <a href="#get-started" className="text-ink underline decoration-line-strong underline-offset-4 hover:decoration-ink">
-                Run it from source
-              </a>
-              .
-            </p>
-          )}
-        </div>
+        <ProductPreview trace={sampleTrace} />
       </div>
     </section>
   );

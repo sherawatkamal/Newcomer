@@ -1,10 +1,10 @@
 import { Check, Copy, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 
 type State = "idle" | "copied" | "failed";
 
-/** A command that works today, with a copy button. Don't use it for planned commands. */
-export function CopyCommand({ command }: { command: string }) {
+/** A command that works today, or a file with its `label`, with a copy button. Don't use it for planned commands. */
+export function CopyCommand({ command, label }: { command: string; label?: string }) {
   const [state, setState] = useState<State>("idle");
 
   useEffect(() => {
@@ -26,13 +26,18 @@ export function CopyCommand({ command }: { command: string }) {
   return (
     <div className="flex items-stretch rounded-md border border-line bg-ground">
       <pre className="min-w-0 flex-1 whitespace-pre-wrap px-4 py-3 font-mono text-[13px] leading-6 [overflow-wrap:anywhere]">
-        <code>{command}</code>
+        <code>
+          {/* A command wraps between its arguments, never inside one like --diagnose. */}
+          {label ? command : command.split(" ").map((word, index) => (
+            <Fragment key={index}>{index > 0 && " "}<span className="inline-block">{word}</span></Fragment>
+          ))}
+        </code>
       </pre>
       <button
         type="button"
         onClick={() => void copy()}
-        aria-label={`Copy command: ${command}`}
-        className="flex min-w-11 items-center justify-center border-l border-line px-3 text-soft transition-colors hover:text-ink"
+        aria-label={label ? `Copy ${label}` : `Copy command: ${command}`}
+        className="flex min-w-11 items-center justify-center border-l border-line px-3 text-soft transition-colors hover:bg-raised hover:text-ink"
       >
         <Icon aria-hidden className={`size-4 ${state === "copied" ? "text-code" : state === "failed" ? "text-fail" : ""}`} />
       </button>

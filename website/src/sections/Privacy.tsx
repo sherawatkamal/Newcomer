@@ -1,11 +1,11 @@
-import { Section } from "../components/ui";
+import { WIDTH } from "../components/ui";
 
 const GROUPS = [
   {
-    title: "Stays on your computer",
+    title: "What Newcomer keeps local",
     items: [
-      "The model. Only models on your own computer are supported so far.",
-      "Your code, command output and traces. No account and no hosted service.",
+      "The model. Newcomer only talks to a model server on your own computer.",
+      "The contents of your repository, command output and traces. There is no account and no hosted service.",
       "Your files, unchanged. A patch is saved for you to read and apply.",
     ],
   },
@@ -20,30 +20,52 @@ const GROUPS = [
   {
     title: "Risks to know about",
     items: [
-      "Containers have internet access to install packages. Code in the project could use it to send data out.",
+      "Containers have internet access to install packages. The project's code and its dependencies could use it to transmit data, including the files copied into the container.",
+      "Ollama also offers cloud models, which it runs on its own servers. If you choose one, parts of your code leave your computer. The default model runs locally.",
       "Containers aren't a perfect boundary. Don't run code you believe is hostile.",
       "Reports hide what looks like a secret, but can miss some. Patches are saved unredacted.",
     ],
   },
 ];
 
+const SAVED: [path: string, what: string][] = [
+  ["~/.newcomer/investigations.db", "Investigations: events, command output and decisions. What looks like a secret is hidden first."],
+  ["~/.newcomer/patches/", "Patches, exactly as they were tested and readable only by you."],
+];
+
 export function Privacy() {
   return (
-    <Section
-      id="privacy"
-      title="Your code stays with you"
-      intro="Model, containers and records all run or live on your own computer. The parts that aren't airtight are listed too."
-    >
+    <div className={`${WIDTH} pb-20 md:pb-28`}>
       <div className="grid gap-10 md:grid-cols-3">
         {GROUPS.map((group, index) => (
-          <div key={group.title} className={`border-t-2 pt-5 ${index === 2 ? "border-mark-warn" : "border-mark-code"}`}>
-            <h3 className="text-lg font-semibold">{group.title}</h3>
+          <section key={group.title} className={`border-t-2 pt-5 ${index === 2 ? "border-mark-warn" : "border-mark-code"}`}>
+            <h2 className="text-xl font-semibold">{group.title}</h2>
             <ul className="mt-4 space-y-4 text-[15px] text-soft">
               {group.items.map((item) => <li key={item}>{item}</li>)}
             </ul>
-          </div>
+          </section>
         ))}
       </div>
-    </Section>
+      <div className="mt-20 grid gap-12 md:grid-cols-2 md:gap-16">
+        <section>
+          <h2 className="text-xl font-semibold">What is saved, and where</h2>
+          <dl className="mt-4">
+            {SAVED.map(([path, what]) => (
+              <div key={path} className="border-t border-line py-4">
+                <dt className="font-mono text-[13px] [overflow-wrap:anywhere]">{path}</dt>
+                <dd className="mt-1 text-[15px] text-soft">{what}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+        <section>
+          <h2 className="text-xl font-semibold">This website</h2>
+          <p className="mt-4 text-[15px] text-soft">
+            It sets no cookies, has no analytics and loads nothing from other servers. Its host, GitHub
+            Pages, may keep access logs.
+          </p>
+        </section>
+      </div>
+    </div>
   );
 }

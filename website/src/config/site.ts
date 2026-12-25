@@ -1,12 +1,13 @@
-/** Facts about the project that change over time. Edit them here, not in the sections. */
+import { GITHUB_URL } from "./urls";
 
-/** Set VITE_GITHUB_URL when building. The Pages workflow does it from the repository it runs in.
- *  While it is empty, GitHub links are shown as "not public yet" instead of a made-up address. */
-const githubUrl = (import.meta.env.VITE_GITHUB_URL ?? "").trim().replace(/\/$/, "");
+/** Facts about the project that change over time. Edit them here, not in the sections. */
 
 export const site = {
   name: "Newcomer",
-  githubUrl: /^https:\/\/github\.com\/[^/]+\/[^/]+$/.test(githubUrl) ? githubUrl : null,
+  githubUrl: GITHUB_URL,
+  /** Is the source in the repository, for everyone to read? The workflow finds out and sets this. Until
+   *  then, the site offers no clone command and no links to files. */
+  sourcePublished: import.meta.env.VITE_SOURCE_PUBLISHED === "true",
   /** Branch that links to files point at. */
   branch: "main",
   /** Turn on only once the package is really on PyPI under this name. */
@@ -17,7 +18,7 @@ export const site = {
   contributingFile: null as string | null,
 };
 
-/** The address of a file in the repository, or null while the repository isn't public. */
+/** The address of a file in the repository, or null while the source isn't published. */
 export function repoFile(path: string | null): string | null {
-  return site.githubUrl && path ? `${site.githubUrl}/blob/${site.branch}/${path}` : null;
+  return site.sourcePublished && path ? `${site.githubUrl}/blob/${site.branch}/${path}` : null;
 }

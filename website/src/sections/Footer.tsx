@@ -1,32 +1,39 @@
-import { GitHubLink, Logo } from "../components/ui";
+import { useLinks } from "../components/page";
+import { GitHubLink, Logo, WIDTH } from "../components/ui";
+import type { PageId } from "../config/pages";
+import { pages } from "../config/pages";
 
-const LINKS = [
-  ["Features", "#features"],
-  ["How it works", "#how-it-works"],
-  ["Demo", "#demo"],
-  ["Benchmarks", "#benchmarks"],
-  ["Get started", "#get-started"],
-  ["Privacy", "#privacy"],
-  ["Documentation", "#documentation"],
-] as const;
+const GROUPS: [title: string, ids: PageId[]][] = [
+  ["Product", ["playground", "architecture", "benchmarks"]],
+  ["Resources", ["documentation", "changelog", "privacy"]],
+];
 
 export function Footer() {
+  const { current, to } = useLinks();
   return (
-    <footer className="border-t border-line bg-panel">
-      <div className="mx-auto grid max-w-6xl gap-10 px-5 py-14 md:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] md:px-8">
-        <div>
-          <Logo />
+    <footer className="border-t border-line">
+      <div className={`${WIDTH} grid gap-10 py-14 sm:grid-cols-2 md:grid-cols-[minmax(0,1fr)_repeat(3,auto)] md:gap-x-16`}>
+        <div className="sm:col-span-2 md:col-span-1">
+          <a href={to("home")} aria-label="Newcomer, home" className="inline-block"><Logo /></a>
           <p className="mt-4 text-soft">Don&rsquo;t guess. Investigate. Verify.</p>
           <p className="mt-2 max-w-sm text-sm text-faint">
             In development. This site sets no cookies and loads nothing from other servers.
           </p>
         </div>
-        <nav aria-label="Footer" className="flex flex-wrap content-start gap-x-8 gap-y-1 text-[15px] md:justify-end">
-          {LINKS.map(([label, href]) => (
-            <a key={href} href={href} className="py-1.5 text-soft hover:text-ink">{label}</a>
-          ))}
-          <span className="py-1.5"><GitHubLink label="GitHub" variant="text" /></span>
-        </nav>
+        {GROUPS.map(([title, ids]) => (
+          <nav key={title} aria-label={title} className="text-[15px]">
+            <p className="mb-2 text-sm text-faint">{title}</p>
+            {ids.map((id) => (
+              <a key={id} href={to(id)} aria-current={id === current ? "page" : undefined} className="block w-fit py-1.5 text-soft transition-colors hover:text-ink">
+                {pages[id].label}
+              </a>
+            ))}
+          </nav>
+        ))}
+        <div className="text-[15px]">
+          <p className="mb-2 text-sm text-faint">Source</p>
+          <p className="py-1.5"><GitHubLink label="GitHub" /></p>
+        </div>
       </div>
     </footer>
   );

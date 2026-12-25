@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { sampleTrace as trace } from "../data/sample";
 import file from "../data/sample-investigation.json";
-import { momentAt, parseDiff, parseTrace } from "./trace";
+import { keyMoments, momentAt, parseDiff, parseTrace } from "./trace";
 
 const last = trace.events.length - 1;
 const indexOf = (title: string) => trace.events.findIndex((event) => event.title.startsWith(title));
@@ -71,6 +71,17 @@ describe("momentAt", () => {
   it("stays inside the trace", () => {
     expect(momentAt(trace, -5).event).toBe(trace.events[0]);
     expect(momentAt(trace, 999).finished).toBe(true);
+  });
+});
+
+describe("keyMoments", () => {
+  it("stops once per group of similar events, and at the end", () => {
+    const moments = keyMoments(trace);
+    const types = moments.map((index) => trace.events[index]?.type);
+    expect(types.every((type, position) => type !== types[position + 1])).toBe(true);
+    expect(new Set(types)).toEqual(new Set(trace.events.map((event) => event.type)));
+    expect(moments.at(-1)).toBe(last);
+    expect(moments.length).toBeLessThan(trace.events.length * 0.6);
   });
 });
 

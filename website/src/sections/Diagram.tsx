@@ -50,8 +50,8 @@ const PARTS: Part[] = [
   {
     id: "repair", name: "Repair agent", hint: "Writes a small patch", actor: "model", maturity: "development",
     box: [650, 40, 310, 84],
-    does: "Turns the confirmed cause into the smallest change that lasts. Until it is ready, you can write the repair yourself.",
-    gets: "The cause, the change that worked, and the reason if an earlier patch was rejected.",
+    does: "Turns an intervention-validated diagnosis into the smallest change that lasts. Until it is ready, you can write the repair yourself.",
+    gets: "The diagnosis, the change that worked, and the reason if an earlier patch was rejected.",
     cannot: "Touch tests, their settings or CI files, or apply anything to your own files.",
   },
   {
@@ -73,7 +73,7 @@ interface Edge {
 const EDGES: Edge[] = [
   { from: "diagnostic", to: "controller", path: "M130 124V214", label: { text: "experiments", x: 118, y: 176, anchor: "end" } },
   { from: "controller", to: "diagnostic", path: "M240 222V132", label: { text: "results", x: 252, y: 176, anchor: "start" } },
-  { from: "diagnostic", to: "repair", path: "M350 82H642", label: { text: "confirmed cause", x: 500, y: 70, anchor: "middle" } },
+  { from: "diagnostic", to: "repair", path: "M350 82H642", label: { text: "validated diagnosis", x: 500, y: 70, anchor: "middle" } },
   { from: "repair", to: "verifier", path: "M760 124V214", label: { text: "patch", x: 748, y: 176, anchor: "end" } },
   { from: "verifier", to: "repair", path: "M870 222V132", label: { text: "verdict", x: 882, y: 176, anchor: "start" } },
   { from: "contract", to: "controller", path: "M420 264H358" },
@@ -124,7 +124,7 @@ function Details({ part }: { part: Part }) {
   );
 }
 
-export function Architecture() {
+export function Diagram() {
   const [index, setIndex] = useState(0);
   const selected = PARTS[index] as Part;
   const step = (by: number) => setIndex((index + by + PARTS.length) % PARTS.length);
@@ -132,8 +132,8 @@ export function Architecture() {
 
   return (
     <Section
-      id="how-it-works"
-      title="AI proposes. Deterministic software executes and verifies."
+      id="diagram"
+      title="Six parts, one direction of trust"
       intro="The agents never run anything themselves. They hand proposals to ordinary code, which runs them, judges them and keeps the record. Select a part to see its limits."
     >
       <ActorKey />

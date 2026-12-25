@@ -1,18 +1,17 @@
 import { Menu, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { GitHubLink, Logo } from "../components/ui";
+import { useLinks } from "../components/page";
+import { GitHubLink, Logo, WIDTH } from "../components/ui";
+import type { PageId } from "../config/pages";
+import { pages } from "../config/pages";
 import { site } from "../config/site";
 
-const LINKS = [
-  ["Features", "#features"],
-  ["How it works", "#how-it-works"],
-  ["Demo", "#demo"],
-  ["Benchmarks", "#benchmarks"],
-  ["Documentation", "#documentation"],
-] as const;
+const ALL = (Object.keys(pages) as PageId[]).filter((id) => id !== "home");
+const MAIN = ALL.filter((id) => pages[id].place === "header");
 
 export function Nav() {
   const [open, setOpen] = useState(false);
+  const { current, to } = useLinks();
 
   useEffect(() => {
     if (!open) return;
@@ -23,13 +22,22 @@ export function Nav() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-line bg-ground/95">
-      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-5 md:px-8">
-        <a href="#main" aria-label={`${site.name}, top of page`}><Logo /></a>
-        <nav aria-label="Main" className="hidden items-center gap-7 text-[15px] lg:flex">
-          {LINKS.map(([label, href]) => (
-            <a key={href} href={href} className="text-soft transition-colors hover:text-ink">{label}</a>
+      <div className={`${WIDTH} flex h-16 items-center justify-between`}>
+        <a href={to("home")} aria-label={`${site.name}, home`}><Logo /></a>
+        <nav aria-label="Main" className="hidden h-full items-center gap-7 text-[15px] lg:flex">
+          {MAIN.map((id) => (
+            <a
+              key={id}
+              href={to(id)}
+              aria-current={id === current ? "page" : undefined}
+              className={`flex h-full items-center border-b-2 pt-0.5 transition-colors ${
+                id === current ? "border-model text-ink" : "border-transparent text-soft hover:text-ink"
+              }`}
+            >
+              {pages[id].label}
+            </a>
           ))}
-          <GitHubLink label="GitHub" variant="text" />
+          <GitHubLink label="GitHub" />
         </nav>
         <button
           type="button"
@@ -43,10 +51,18 @@ export function Nav() {
         </button>
       </div>
       <nav id="mobile-menu" aria-label="Main" hidden={!open} className="border-t border-line px-5 py-3 lg:hidden">
-        {LINKS.map(([label, href]) => (
-          <a key={href} href={href} onClick={() => setOpen(false)} className="flex min-h-11 items-center">{label}</a>
+        {ALL.map((id) => (
+          <a
+            key={id}
+            href={to(id)}
+            aria-current={id === current ? "page" : undefined}
+            onClick={() => setOpen(false)}
+            className={`flex min-h-11 items-center ${id === current ? "font-medium text-model" : ""}`}
+          >
+            {pages[id].label}
+          </a>
         ))}
-        <div className="flex min-h-11 items-center"><GitHubLink label="GitHub" variant="text" /></div>
+        <div className="flex min-h-11 items-center"><GitHubLink label="GitHub" /></div>
       </nav>
     </header>
   );

@@ -5,8 +5,9 @@ export function Features() {
   return (
     <Section
       id="features"
-      title="From a failing command to a checked patch"
-      intro="Newcomer is in development. Each part says how far along it is."
+      tone="panel"
+      title="Every feature, and how far along it is"
+      intro="Implemented parts work and are tested. Beta parts work, with known gaps."
     >
       <ActorKey />
       <ul className="mt-8 border-b border-line">

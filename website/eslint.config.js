@@ -11,4 +11,5 @@ export default tseslint.config(
   reactHooks.configs.flat.recommended,
   jsxA11y.flatConfigs.recommended,
   { languageOptions: { globals: globals.browser } },
+  { files: ["*.mjs"], languageOptions: { globals: globals.node } },
 );

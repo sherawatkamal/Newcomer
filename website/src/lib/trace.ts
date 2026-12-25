@@ -303,6 +303,11 @@ export function momentAt(trace: Trace, index: number): Moment {
   };
 }
 
+/** The events a short demonstration stops at: the last of each group of similar events. */
+export function keyMoments(trace: Trace): number[] {
+  return trace.events.flatMap((event, index) => (trace.events[index + 1]?.type === event.type ? [] : [index]));
+}
+
 export interface DiffLine {
   kind: "file" | "hunk" | "added" | "removed" | "context";
   text: string;

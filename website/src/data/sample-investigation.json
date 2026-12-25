@@ -36,7 +36,7 @@
       "action": "node -e 'console.log(\"1.10.0\" < \"1.9.0\")'", "prediction": "The output contains true",
       "queuedAt": 38, "startedAt": 46, "finishedAt": 51,
       "outcome": "observed", "met": true,
-      "reason": "Came out as predicted. An observation can support a cause, but not confirm it.",
+      "reason": "Came out as predicted. An observation can support a hypothesis, but not validate it.",
       "output": "true"
     },
     {

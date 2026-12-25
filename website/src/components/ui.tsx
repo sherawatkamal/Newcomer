@@ -1,23 +1,59 @@
 /** Small pieces that several sections share. */
+import { ArrowRight } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Maturity } from "../config/features";
 import { site } from "../config/site";
 
-export function Section({ id, title, intro, children }: {
-  id?: string;
+export const WIDTH = "mx-auto max-w-[78rem] px-5 md:px-8";
+
+/** Text links inside content. */
+export const LINK = "underline decoration-line-strong underline-offset-4 transition-colors hover:decoration-ink";
+
+export function Section({ id, title, intro, action, tone = "ground", children }: {
+  id: string;
   title: string;
   intro?: ReactNode;
+  /** Shown next to the title, for example a link to the full page. */
+  action?: ReactNode;
+  tone?: "ground" | "panel";
   children: ReactNode;
 }) {
-  const headingId = `${id ?? title.toLowerCase().replace(/\W+/g, "-")}-title`;
   return (
-    <section id={id} aria-labelledby={headingId} className="border-t border-line py-20 md:py-28">
-      <div className="mx-auto max-w-6xl px-5 md:px-8">
-        <h2 id={headingId} className="display max-w-3xl text-3xl md:text-[2.6rem]">{title}</h2>
-        {intro && <p className="mt-5 max-w-2xl text-lg text-soft">{intro}</p>}
-        <div className="mt-12 md:mt-14">{children}</div>
+    <section
+      id={id}
+      aria-labelledby={`${id}-title`}
+      className={`border-t border-line py-16 md:py-24 ${tone === "panel" ? "bg-panel" : ""}`}
+    >
+      <div className={WIDTH}>
+        <div className="flex flex-wrap items-end justify-between gap-x-10 gap-y-5">
+          <div>
+            <h2 id={`${id}-title`} className="display max-w-3xl text-3xl md:text-[2.6rem]">{title}</h2>
+            {intro && <p className="mt-4 max-w-2xl text-lg text-soft">{intro}</p>}
+          </div>
+          {action}
+        </div>
+        <div className="mt-10 md:mt-12">{children}</div>
       </div>
     </section>
+  );
+}
+
+/** The top of every page but home. */
+export function PageHeader({ title, intro }: { title: string; intro: ReactNode }) {
+  return (
+    <header className={`${WIDTH} pb-10 pt-12 md:pb-14 md:pt-16`}>
+      <h1 className="display max-w-4xl text-4xl md:text-6xl">{title}</h1>
+      <p className="mt-5 max-w-2xl text-lg text-soft">{intro}</p>
+    </header>
+  );
+}
+
+export function ArrowLink({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <a href={href} className="group inline-flex min-h-11 items-center gap-2 font-medium text-model">
+      {children}
+      <ArrowRight aria-hidden className="size-4 transition-transform group-hover:translate-x-1" />
+    </a>
   );
 }
 
@@ -56,6 +92,10 @@ export function PrimaryLink({ href, children }: { href: string; children: ReactN
   return <a href={href} className={`${BUTTON} bg-model text-ground hover:bg-[#8fb6ff]`}>{children}</a>;
 }
 
+export function SecondaryLink({ href, children }: { href: string; children: ReactNode }) {
+  return <a href={href} className={`${BUTTON} border border-line-strong hover:border-soft hover:bg-raised`}>{children}</a>;
+}
+
 function GitHubMark() {
   return (
     <svg viewBox="0 0 16 16" fill="currentColor" className="size-4 shrink-0" aria-hidden>
@@ -64,19 +104,12 @@ function GitHubMark() {
   );
 }
 
-/** Links to the repository, or says that it isn't public. Never a made-up address. */
-export function GitHubLink({ label, variant }: { label: string; variant: "button" | "text" }) {
-  const style = variant === "button" ? `${BUTTON} border border-line-strong` : "inline-flex items-center gap-2";
-  if (!site.githubUrl) {
-    return (
-      <span className={`${style} text-soft`}>
-        <GitHubMark /> {label} <span className="text-sm text-faint">(not public yet)</span>
-      </span>
-    );
-  }
+/** Links to the repository. Until the source is there, it says so. */
+export function GitHubLink({ label }: { label: string }) {
   return (
-    <a href={site.githubUrl} className={`${style} ${variant === "button" ? "hover:border-soft" : "text-soft hover:text-ink"}`}>
+    <a href={site.githubUrl} className="inline-flex items-center gap-2 text-soft hover:text-ink">
       <GitHubMark /> {label}
+      {!site.sourcePublished && <span className="whitespace-nowrap text-sm text-faint">(no source yet)</span>}
     </a>
   );
 }
@@ -84,10 +117,10 @@ export function GitHubLink({ label, variant }: { label: string; variant: "button
 export function Logo() {
   return (
     <span className="inline-flex items-center gap-2.5">
-      <svg viewBox="4 5 23 22" fill="none" className="size-6" aria-hidden>
-        <path d="M12 7h11a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H12" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" />
-        <path d="M5.5 16H14" className="stroke-model" strokeWidth="2.25" strokeLinecap="round" />
-        <circle cx="18.5" cy="16" r="2.75" className="fill-code" />
+      <svg viewBox="4.5 2.9 25 25" fill="none" className="size-6" aria-hidden>
+        <path d="M7 7l18 18.5" className="stroke-model" strokeWidth="4.25" strokeLinecap="round" />
+        <path d="M7 25.5V7M25 25.5V8" stroke="currentColor" strokeWidth="4.25" strokeLinecap="round" />
+        <circle cx="25" cy="7.5" r="4.4" className="fill-code" />
       </svg>
       <span className="text-lg font-semibold tracking-tight [font-stretch:110%]">{site.name}</span>
     </span>

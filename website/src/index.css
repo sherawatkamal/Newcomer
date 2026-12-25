@@ -4,7 +4,7 @@
 
 /* Color has one meaning on the whole site:
    blue = the model proposed it, teal = code executed or decided it,
-   amber = weakened or not confirmed, red = failing. */
+   amber = weakened or not validated, red = failing. */
 @theme {
   --font-sans: "Mona Sans Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
@@ -36,6 +36,9 @@
     scroll-behavior: smooth;
     scroll-padding-top: 5rem;
     -webkit-font-smoothing: antialiased;
+  }
+  html:has(dialog[open]) {
+    overflow: hidden;
   }
   body {
     line-height: 1.6;

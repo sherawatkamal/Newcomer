@@ -52,7 +52,7 @@ export const features: Feature[] = [
     icon: SquarePen,
     maturity: "development",
     actor: "model",
-    body: "Turns a confirmed cause into a small patch. You can already verify a repair you wrote yourself. Repairs written by the model are being built.",
+    body: "Turns an intervention-validated diagnosis into a small patch. You can already verify a repair you wrote yourself. Repairs written by the model are being built.",
     flag: "--fix",
   },
   {

@@ -8,7 +8,7 @@ const STATUS: Record<HypothesisStatus, { label: string; style: string; Icon: typ
   proposed: { label: "Proposed", style: "text-model", Icon: CircleDashed },
   supported: { label: "Supported", style: "text-ink", Icon: Circle },
   weakened: { label: "Weakened", style: "text-warn", Icon: CircleMinus },
-  intervention_validated: { label: "Confirmed by a change", style: "text-code", Icon: CircleCheck },
+  intervention_validated: { label: "Intervention-validated", style: "text-code", Icon: CircleCheck },
   repair_verified: { label: "Repair verified", style: "text-code", Icon: ShieldCheck },
 };
 
@@ -68,10 +68,11 @@ export function ContainerTimeline({ trace, moment }: { trace: Trace; moment: Mom
   const now = Math.min(Math.max(moment.event.at, start), end);
 
   return (
-    <div>
+    // In a narrow place, the names of the containers go above the bars.
+    <div className="@container">
       <div className="space-y-2">
         {slots.map((slot) => (
-          <div key={slot} className="grid grid-cols-[5.75rem_1fr] items-center gap-3">
+          <div key={slot} className="grid items-center gap-x-3 gap-y-1 @md:grid-cols-[5.75rem_1fr]">
             <span className="text-[13px] text-soft">Container {slot}</span>
             <div className="relative h-9 rounded bg-raised">
               {moment.experiments
@@ -100,7 +101,7 @@ export function ContainerTimeline({ trace, moment }: { trace: Trace; moment: Mom
           </div>
         ))}
       </div>
-      <div className="mt-1.5 flex justify-between pl-[6.5rem] font-mono text-xs text-faint">
+      <div className="mt-1.5 flex justify-between font-mono @md:pl-[6.5rem] text-xs text-faint">
         <span>{start} s</span>
         <span>{end} s</span>
       </div>
@@ -173,7 +174,7 @@ export function DiffView({ patch, compact = false }: { patch: string; compact?: 
 
 export function CheckList({ moment, detailed = true }: { moment: Moment; detailed?: boolean }) {
   return (
-    <ul className="space-y-2.5">
+    <ul className={`grid gap-x-6 gap-y-2.5 ${detailed ? "sm:grid-cols-2" : "grid-cols-2"}`}>
       {moment.checks.map((check) => (
         <li key={check.name} className="grid grid-cols-[1.25rem_1fr] text-sm">
           {check.result === "passed" ? (
@@ -226,5 +227,54 @@ export function VerdictLabel({ verdict }: { verdict: Verdict }) {
       {good ? <ShieldCheck aria-hidden className="size-4" /> : <CircleX aria-hidden className="size-4" />}
       {VERDICT[verdict]}
     </span>
+  );
+}
+
+/** The end of an investigation. The numbers are counted from the compared tests. */
+export function VerdictPanel({ trace }: { trace: Trace }) {
+  const verification = trace.verification;
+  if (!verification) return null;
+  const good = verification.verdict === "verified" || verification.verdict === "verified_without_regression_tests";
+  const repaired = verification.tests.filter((test) => test.before === "failed" && test.after === "passed").length;
+  const passedBefore = verification.tests.filter((test) => test.before === "passed");
+  const kept = passedBefore.filter((test) => test.after === "passed").length;
+  const Icon = good ? ShieldCheck : CircleX;
+  return (
+    <div className={`rounded-md border p-4 md:p-5 ${good ? "border-code/50 bg-code/10" : "border-warn/50 bg-warn/10"}`}>
+      <p className={`flex items-center gap-3 text-2xl font-semibold tracking-tight ${good ? "text-code" : "text-warn"}`}>
+        <Icon aria-hidden className="size-7 shrink-0" /> {VERDICT[verification.verdict]}
+      </p>
+      <p className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm font-medium">
+        <span>{repaired} failing {repaired === 1 ? "test" : "tests"} repaired</span>
+        <span>{kept} of {passedBefore.length} passing tests kept</span>
+      </p>
+      <p className="mt-2 text-sm text-soft">{verification.reason}</p>
+    </div>
+  );
+}
+
+/** What is fixed before anything runs. */
+export function ContractView({ trace }: { trace: Trace }) {
+  const { contract } = trace;
+  const rows = [
+    ["Setup", contract.setup.join(" && ")],
+    ["Failing command", contract.command],
+    ["Expected error", contract.expectedError],
+    ["Time limit", `${contract.timeoutSeconds} s for each command`],
+  ];
+  return (
+    <div>
+      <p className="text-sm text-soft">
+        The contract is fixed before anything else. The failure must be reproduced twice before any hypothesis.
+      </p>
+      <dl className="mt-4 divide-y divide-line border-y border-line text-sm">
+        {rows.map(([term, value]) => (
+          <div key={term} className="grid gap-x-4 py-3 sm:grid-cols-[9rem_1fr]">
+            <dt className="text-soft">{term}</dt>
+            <dd className="font-mono text-[13px] leading-6 [overflow-wrap:anywhere]">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
   );
 }

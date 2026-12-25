@@ -1,3 +1,4 @@
+/** Why the workflow has the steps it has. */
 import { Section } from "../components/ui";
 
 const ROWS = [
@@ -23,12 +24,9 @@ const ROWS = [
   },
 ];
 
-export function Problem() {
+export function Reasons() {
   return (
-    <Section
-      title="A plausible fix is still a guess"
-      intro="Language models are good at writing fixes that look right. Whether one is right only shows when the failure has been reproduced, the cause tested and the result checked."
-    >
+    <Section id="reasons" title="What each step is there to prevent">
       <div role="table" aria-label="Guessing compared with investigating" className="text-[15px]">
         <div role="row" className="hidden grid-cols-3 gap-8 pb-3 text-sm text-faint md:grid">
           <span role="columnheader">Unverified AI fix</span>
