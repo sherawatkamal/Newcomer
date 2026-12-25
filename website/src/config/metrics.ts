@@ -86,7 +86,7 @@ export const evaluation = {
 export const speedup = { oneAtATime: 9.9, twoAtOnce: 5.36, trials: 3, experiments: 4 };
 
 /** Counted in the release candidate. */
-export const testSuite = { unit: 1024, docker: 126 };
+export const testSuite = { unit: 1025, docker: 126 };
 
 /** From docs/investigate-evaluation.md. */
 export const unsuccessful = [
