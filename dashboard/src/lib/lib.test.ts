@@ -6,8 +6,9 @@ import { parseDiff } from "./diff";
 import { duration } from "./format";
 import { placeSandboxes } from "./lanes";
 import { addRecords } from "./live";
-import { parseRoute } from "./router";
-import type { EventLine, Sandbox } from "./types";
+import { theJob } from "../pages/Starting";
+import { jobAddress, parseRoute } from "./router";
+import type { EventLine, Job, Sandbox } from "./types";
 
 const event = (seq: number): EventLine => ({ seq, at: "", type: "note", text: "" });
 const sandbox = (label: string, start: number, end: number | null): Sandbox => ({
@@ -56,6 +57,20 @@ test("addresses lead to pages", () => {
   expect(parseRoute("/history?status=verified")).toEqual({ page: "history" });
   expect(parseRoute("/investigations/inv-1/repairs/fix1")).toEqual({ page: "repair", id: "inv-1", candidate: "fix1" });
   expect(parseRoute("/nothing/here")).toEqual({ page: "missing" });
+});
+
+test("a second investigation never opens the one before it", () => {
+  const job = (id: string, investigation_id: string | null, active: boolean): Job => ({
+    id, investigation_id, active, state: active ? "running" : "finished", mode: "reproduce", repo: "demo", command: "make",
+    model: null, started_at: "", message: "", lines: [],
+  });
+  // What the server says, in order, while the page waits for the job that it has just started.
+  const seen = [job("a", "inv-1", false), job("b", null, true), job("b", "inv-2", true)].map((news) => theJob(news, "b"));
+  expect(seen.map((one) => one && jobAddress(one))).toEqual([null, "/live/b", "/investigations/inv-2"]);
+  expect(theJob(undefined, "b")).toBe(null);
+  expect(theJob(null, "b")).toBe(null);
+  expect(parseRoute("/live/b")).toEqual({ page: "live", job: "b" });
+  expect(parseRoute("/live")).toEqual({ page: "missing" });
 });
 
 test("durations never show 60 seconds", () => {

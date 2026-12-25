@@ -32,15 +32,21 @@ export function Link({ href, onClick, children, ...rest }: ComponentProps<"a"> &
 }
 
 export type Route =
-  | { page: "overview" | "new" | "live" | "history" | "system" | "missing" }
+  | { page: "overview" | "new" | "history" | "system" | "missing" }
+  | { page: "live"; job: string }
   | { page: "investigation"; id: string }
   | { page: "repair"; id: string; candidate: string };
+
+/** Where to watch a job. Until its first event is saved, it has no investigation. */
+export const jobAddress = (job: { id: string; investigation_id: string | null }) =>
+  job.investigation_id ? `/investigations/${job.investigation_id}` : `/live/${job.id}`;
 
 export function parseRoute(address: string): Route {
   const parts = (address.split("?")[0] ?? "").split("/").filter(Boolean);
   const [first, id, third, candidate] = parts;
   if (!first) return { page: "overview" };
-  if (parts.length === 1 && (first === "new" || first === "live" || first === "history" || first === "system")) return { page: first };
+  if (parts.length === 1 && (first === "new" || first === "history" || first === "system")) return { page: first };
+  if (first === "live" && id && parts.length === 2) return { page: "live", job: id };
   if (first === "investigations" && id) {
     if (parts.length === 2) return { page: "investigation", id };
     if (parts.length === 4 && third === "repairs" && candidate) return { page: "repair", id, candidate };

@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { Logo } from "./components/ui";
 import { useGet } from "./lib/api";
 import { LiveContext, useLiveConnection } from "./lib/live";
-import { Link, parseRoute, useAddress } from "./lib/router";
+import { jobAddress, Link, parseRoute, useAddress } from "./lib/router";
 import type { Route } from "./lib/router";
 import type { Job, Summary } from "./lib/types";
 import { History } from "./pages/History";
@@ -74,7 +74,7 @@ function Page({ route }: { route: Route }) {
   switch (route.page) {
     case "overview": return <Overview />;
     case "new": return <NewInvestigation />;
-    case "live": return <Starting />;
+    case "live": return <Starting key={route.job} id={route.job} />;
     case "history": return <History />;
     case "system": return <System />;
     case "investigation": return <Investigation key={route.id} id={route.id} />;
@@ -84,9 +84,8 @@ function Page({ route }: { route: Route }) {
 }
 
 function ActiveJob({ job }: { job: Job }) {
-  const href = job.investigation_id ? `/investigations/${job.investigation_id}` : "/live";
   return (
-    <Link href={href} className="mb-2 block rounded-md border border-model/40 bg-model/10 px-3 py-2 hover:border-model">
+    <Link href={jobAddress(job)} className="mb-2 block rounded-md border border-model/40 bg-model/10 px-3 py-2 hover:border-model">
       <span className="flex items-center gap-2 text-xs font-medium text-model">
         <Activity aria-hidden className="size-3.5" /> {job.state === "cancelling" ? "Cancelling" : "Investigating"}
       </span>
