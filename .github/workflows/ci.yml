@@ -87,7 +87,6 @@ jobs:
         if: always()
         run: test -z "$(docker ps --all --quiet --filter name=newcomer-)"
 
-  # Skipped step by step while a branch has no dashboard/. The release workflow never skips it.
   package:
     name: Pages and package
     runs-on: ubuntu-latest
@@ -99,26 +98,20 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.11"
-      - if: hashFiles('dashboard/package-lock.json') != ''
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
-      - if: hashFiles('dashboard/package-lock.json') != ''
-        working-directory: dashboard
+      - working-directory: dashboard
         run: |
           npm ci
           npm run lint
           npm test
           npm run build
       - run: uv sync --locked
-      - if: hashFiles('dashboard/package-lock.json') != ''
-        run: uv run --no-sync python -m tools.web_licenses
+      - run: uv run --no-sync python -m tools.web_licenses
       - run: uv build
-      - if: hashFiles('dashboard/package-lock.json') != ''
-        run: uv run --no-sync python -m tools.check_dist dist
-      - if: hashFiles('dashboard/package-lock.json') == ''
-        run: uv run --no-sync python -m tools.check_dist dist --without-pages
+      - run: uv run --no-sync python -m tools.check_dist dist
       - name: It installs and starts
         run: uvx --from dist/*.whl newcomer --help

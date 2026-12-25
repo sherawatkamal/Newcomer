@@ -1,27 +1,31 @@
-"""Writes the licenses of everything that the dashboard's built pages contain next to them.
+"""Writes the licenses of everything that built pages contain next to them.
 
-    python -m tools.web_licenses     # after: (cd dashboard && npm ci && npm run build)
+    python -m tools.web_licenses             # the dashboard, after: (cd dashboard && npm ci && npm run build)
+    python -m tools.web_licenses website     # the website, after the same there
 
 The build removes the licenses from the code, but they ask to be passed on.
 """
 
+import argparse
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 NAME = "THIRD_PARTY_LICENSES.txt"
+PAGES = {"dashboard": "src/newcomer/web/static", "website": "website/dist"}
 BUILT_IN = ("tailwindcss",)
 """Only needed for building, but parts of it are in the pages."""
 
 
-def collect(dashboard: Path) -> str:
-    packages = json.loads((dashboard / "package-lock.json").read_text("utf-8"))["packages"]
+def collect(source: Path) -> str:
+    packages = json.loads((source / "package-lock.json").read_text("utf-8"))["packages"]
     parts = []
     for path, about in sorted(packages.items()):
         name = path.rpartition("node_modules/")[2]
         if not path or (about.get("dev") and name not in BUILT_IN):
             continue
-        folder = dashboard / path
+        folder = source / path
         if name.startswith("@types/") or name == "csstype":
             continue  # only types, which never get into the pages
         texts = sorted(
@@ -34,15 +38,18 @@ def collect(dashboard: Path) -> str:
     if not parts:
         raise SystemExit("package-lock.json names no packages.")
     line = f"\n{'=' * 80}\n\n"
-    return "The pages of Newcomer's dashboard contain these packages.\n" + line + line.join(parts)
+    return "These pages contain the packages below.\n" + line + line.join(parts)
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Writes the licenses of what built pages contain.")
+    parser.add_argument("pages", nargs="?", choices=PAGES, default="dashboard")
+    source: str = parser.parse_args(argv).pages
     root = Path(__file__).parent.parent
-    target = root / "src/newcomer/web/static" / NAME
+    target = root / PAGES[source] / NAME
     if not (target.parent / "index.html").is_file():
-        raise SystemExit("Build the pages first: (cd dashboard && npm ci && npm run build)")
-    target.write_text(collect(root / "dashboard"), "utf-8")
+        raise SystemExit(f"Build the pages first: (cd {source} && npm ci && npm run build)")
+    target.write_text(collect(root / source), "utf-8")
     print(f"Wrote {target.relative_to(root)}")
     return 0
 

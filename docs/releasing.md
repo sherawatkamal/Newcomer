@@ -6,9 +6,10 @@ them, builds the package and checks that everything is in it. A tag only builds.
 ## Once
 
 1. In the repository's settings on GitHub: make `main` the default branch, turn on private vulnerability reporting, and
-   create the environment `pypi` with yourself as required reviewer, limited to tags `v*`.
+   create the environments `testpypi`, and `pypi` with yourself as required reviewer, limited to tags `v*`.
 2. On PyPI, add a [pending trusted publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) for
-   `newcomer`, with the workflow `release.yml` and the environment `pypi`. This doesn't reserve the name: it is
+   `newcomer`, with the workflow `release.yml` and the environment `pypi`. Do the same on TestPyPI, a separate site with its own
+   account, with the environment `testpypi`. This doesn't reserve the name: it is
    yours only after the first upload.
 
 ## Each time
@@ -26,7 +27,16 @@ them, builds the package and checks that everything is in it. A tag only builds.
    ```
 
 4. Push `main`, and wait until CI is green, with the container tests.
-5. Push the tag. Download the packages from the run of *Release*, and try them on another computer.
-6. To publish: *Actions > Release > Run workflow*, choose the **tag**, tick *publish*, and approve. A version on PyPI
+5. *Actions > Release > Run workflow* on `main`, with *testpypi*. Then install it from there on another computer:
+
+   ```sh
+   python3 -m venv try && . try/bin/activate
+   # Dependencies first, from the real PyPI: anyone can put a package with the same name on TestPyPI.
+   pip install "httpx2>=2.18" "packaging>=25" "pydantic>=2.12" "fastapi>=0.168" "uvicorn>=0.58"
+   pip install --no-deps --index-url https://test.pypi.org/simple/ newcomer==0.1.0a0
+   newcomer doctor
+   ```
+
+6. Push the tag, which builds again. To publish: *Actions > Release > Run workflow*, choose the **tag** and *pypi*, and approve. A version on PyPI
    can never be replaced, only withdrawn.
 7. Make a release on GitHub from the tag, marked as a pre-release, with the text of the changelog.

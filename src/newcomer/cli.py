@@ -191,7 +191,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "To rebuild a report from a saved log: newcomer report LOG. "
         "To reproduce a failing command: newcomer investigate --help. "
         "To use the dashboard in a browser: newcomer serve. "
-        "To test a folder that is itself called report, investigate or serve: newcomer ./report",
+        "To test a folder that is itself called report, investigate, serve or doctor: newcomer ./report",
         allow_abbrev=False,
     )
     parser.add_argument("path", help="root folder of a git repository")

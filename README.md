@@ -15,6 +15,7 @@ Newcomer runs your project in fresh Docker containers, with an AI model on your 
 |---|---|
 | Reproduce a failure, run your own experiments, verify your own repair | Usable. Needs no model |
 | Let the model find the cause (`--diagnose`) and repair it (`--fix`) | **Experimental** |
+| Dashboard on your own computer (`newcomer serve`) | Usable |
 | Test a README | Usable, tried mainly on small sample projects. It can't fix a README yet |
 
 ## Requirements
@@ -274,7 +275,7 @@ uv run --extra web newcomer serve
 
 It runs only on your computer, and only the link that it prints gives access. It uses the same verdicts as above, and never
 applies a patch. While it runs an investigation, `newcomer investigate` can't start another. See [the dashboard's
-documentation](docs/dashboard.md).
+documentation](https://github.com/sherawatkamal/Newcomer/blob/main/docs/dashboard.md).
 
 ## Safety
 
