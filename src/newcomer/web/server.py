@@ -42,6 +42,7 @@ def listen(port: int) -> socket.socket:
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         listener.bind((HOST, port))
+        listener.listen()  # Linux lets two programs bind the same port until one of them listens.
     except OSError as error:
         listener.close()
         raise UserError(f"Can't use port {port}: {error.strerror}. Choose another with --port.") from None
