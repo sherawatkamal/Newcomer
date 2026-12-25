@@ -1,4 +1,4 @@
-/** The design of the planned web view, filled from an investigation file at its last event. */
+/** An overview of a finished investigation, filled from an investigation file at its last event. */
 import type { ReactNode } from "react";
 import type { Trace } from "../lib/trace";
 import { momentAt } from "../lib/trace";
@@ -40,7 +40,7 @@ export function ProductPreview({ trace }: { trace: Trace }) {
         )}
       </div>
       <figcaption className="mt-3 text-[13px] text-soft">
-        Design of the planned web view. Today, Newcomer reports in the terminal.
+        An overview with sample data. Real investigations appear in the terminal and in the local dashboard.
       </figcaption>
     </figure>
   );

@@ -2,6 +2,7 @@ import { useLinks } from "../components/page";
 import { GitHubLink, Logo, WIDTH } from "../components/ui";
 import type { PageId } from "../config/pages";
 import { pages } from "../config/pages";
+import { repoFile, site } from "../config/site";
 
 const GROUPS: [title: string, ids: PageId[]][] = [
   ["Product", ["playground", "architecture", "benchmarks"]],
@@ -17,7 +18,7 @@ export function Footer() {
           <a href={to("home")} aria-label="Newcomer, home" className="inline-block"><Logo /></a>
           <p className="mt-4 text-soft">Don&rsquo;t guess. Investigate. Verify.</p>
           <p className="mt-2 max-w-sm text-sm text-faint">
-            In development. This site sets no cookies and loads nothing from other servers.
+            {site.stage}, {site.version}, not released yet. This site sets no cookies and loads nothing from other servers.
           </p>
         </div>
         {GROUPS.map(([title, ids]) => (
@@ -33,6 +34,14 @@ export function Footer() {
         <div className="text-[15px]">
           <p className="mb-2 text-sm text-faint">Source</p>
           <p className="py-1.5"><GitHubLink label="GitHub" /></p>
+          {([["Contributing", site.contributingFile], [`${site.license} license`, site.licenseFile]] as const).map(([label, path]) => {
+            const href = repoFile(path);
+            return (
+              <p key={label} className="py-1.5 text-soft">
+                {href ? <a href={href} className="transition-colors hover:text-ink">{label}</a> : label}
+              </p>
+            );
+          })}
         </div>
       </div>
     </footer>

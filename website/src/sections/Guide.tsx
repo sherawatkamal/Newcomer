@@ -9,7 +9,7 @@ const PREREQUISITES: [name: string, detail: string, href?: string][] = [
   ["Python 3.11 or newer, and uv", "uv installs what Newcomer needs", "https://docs.astral.sh/uv/"],
   ["Docker", "installed and running", "https://docs.docker.com/get-started/get-docker/"],
   ["Git", "the project must be a Git repository"],
-  ["Ollama", "only to let a model find the cause", "https://ollama.com"],
+  ["Ollama", "only to let a model find the cause and write a repair", "https://ollama.com"],
   ["Memory", "about 8 GB free for the default model, on top of what Docker uses"],
 ];
 
@@ -42,34 +42,43 @@ const OPTIONS: [option: string, meaning: string][] = [
   ["--expect TEXT", "Part of the error you see, so that another error isn't mistaken for it"],
   ["--setup COMMAND", "What to run first. Repeat it for more commands. By default, it is found in the project's files."],
   ["--check COMMAND", "Must still work after a repair. By default, the project's tests."],
+  ["--accept COMMAND", "A check of the behavior you expect. A repair must make it succeed, also if it fails now."],
   ["--folder FOLDER", "Where the commands start, inside the repository"],
   ["--timeout SECONDS", "Time limit for each command, 300 by default"],
   ["--at-once N", "Experiments that run at the same time, 2 by default"],
-  ["--max-experiments N", "12 by default"],
+  ["--diagnose", "Lets a local model look for the cause"],
+  ["--fix", "Like --diagnose, then writes a patch and verifies it from scratch. It is saved, never applied."],
+  ["--max-experiments N", "Changes to try, 12 by default"],
+  ["--max-observations N", "Commands that only look, 8 by default"],
+  ["--max-repairs N", "Patches to verify before giving up, 3 by default"],
+  ["--max-tokens N", "For the diagnosis, and again for the repair"],
   ["--max-rounds N", "Rounds of experiments when a model investigates, 6 by default"],
-  ["--max-minutes N", "Time limit for all experiments and the model together, 30 by default"],
+  ["--max-minutes N", "Time limit for all experiments and the model together, and again for a repair, 30 by default"],
   ["--show ID", "Shows a saved investigation again. With --json, all of it as JSON."],
 ];
 
 const VERDICTS: [verdict: string, exitCode: number, meaning: string][] = [
-  ["verified", 0, "The failure is gone, and what passed before still passes"],
-  ["verified_without_regression_tests", 3, "The failure is gone, but no test could show if something else broke"],
+  ["verified", 0, "The failure is gone, and every test that passed before still passes, compared by name"],
+  ["target_resolved", 3, "The failing command passes, but nothing showed test by test that the rest still works. Not verified: the patch may be wrong, so review it"],
   ["rejected", 1, "It still fails, breaks something, or touches protected files"],
   ["inconclusive", 5, "Not enough evidence"],
   ["error", 2, "The check itself failed"],
 ];
 
-const DOCS: { title: string; body: string; path: string | null; missing?: string }[] = [
+const DOCS: { title: string; body: string; path: string }[] = [
   { title: "User guide", body: "The README, with all options and formats", path: "README.md" },
   { title: "Design and rules", body: "How evidence is judged, and what isn't detected", path: "docs/investigate-plan.md" },
-  { title: "Evaluation", body: "Method, all results, and why two runs failed", path: "docs/investigate-evaluation.md" },
-  { title: "Contributing", body: "How to report a problem or propose a change", path: site.contributingFile, missing: "Not written yet" },
-  { title: "License", body: "Terms for using and changing the code", path: site.licenseFile, missing: "To be chosen before the release" },
+  { title: "Evaluation", body: "Method, all results, and why runs failed", path: "docs/investigate-evaluation.md" },
+  { title: "Contributing", body: "How to report a problem or propose a change", path: site.contributingFile },
+  { title: "License", body: `${site.license}`, path: site.licenseFile },
+  { title: "Example investigations", body: "Three recorded runs in full, with one wrong patch", path: "docs/demos/README.md" },
+  { title: "Dashboard", body: "Options, security and how it works", path: "docs/dashboard.md" },
 ];
 
 const TOC = [
   ["requirements", "Requirements"],
   ["get-started", "Get started"],
+  ["dashboard", "Dashboard"],
   ["explanations", "Test your own explanations"],
   ["repairs", "Verify a repair"],
   ["options", "Options"],
@@ -125,7 +134,7 @@ export function Guide() {
         </Part>
 
         <Part id="get-started">
-          <p>Newcomer isn&rsquo;t on PyPI yet, and its package name isn&rsquo;t confirmed. Until then, it runs from a copy of the repository.</p>
+          <p>This is a Developer Preview, version {site.version}. It isn&rsquo;t released or on PyPI yet, so it runs from a copy of the repository.</p>
           <ol className="space-y-6">
             <Step title="1. Get the source">
               {site.sourcePublished ? (
@@ -135,22 +144,43 @@ export function Guide() {
               )}
               <p>Run the following commands in that folder.</p>
             </Step>
-            <Step title="2. Reproduce a failure">
+            <Step title="2. Check your computer">
+              <CopyCommand command="uv run newcomer doctor" />
+              <p>It says what is missing and what to do about it. It installs and changes nothing.</p>
+            </Step>
+            <Step title="3. Reproduce a failure">
               <CopyCommand command={'uv run newcomer investigate path/to/repo --command "npm test"'} />
               <p>This needs no model. The first run builds a container image of about 2 GB, which takes a few minutes.</p>
             </Step>
-            <Step title="3. Let a local model find the cause">
+            <Step title="4. Let a local model find the cause">
               <CopyCommand command="ollama pull qwen3.5:9b" />
               <CopyCommand command={'uv run newcomer investigate path/to/repo --command "npm test" --diagnose'} />
               <p>The model is a download of about 8 GB, needed once. Choose another one with <code className={code}>--model</code>.</p>
             </Step>
-            <Step title="After the release">
+            <Step title="5. Let it write a repair, too">
+              <CopyCommand command={'uv run newcomer investigate path/to/repo --command "npm test" --fix'} />
+              <p className="flex flex-wrap items-center gap-3"><MaturityTag level="experimental" /> It fails more often than it works. Read every patch before you apply it.</p>
+            </Step>
+            <Step title="Once it is on PyPI">
               <p className="flex flex-wrap items-center gap-3">
                 <MaturityTag level="planned" /> <code className={`${code} [overflow-wrap:anywhere]`}>{site.plannedCommand}</code>
               </p>
-              <p>One command from failure to verified patch, without a copy of the repository. It doesn&rsquo;t work yet.</p>
+              <p>The same without a copy of the repository. It doesn&rsquo;t work yet.</p>
             </Step>
           </ol>
+        </Part>
+
+        <Part id="dashboard">
+          <p>
+            A web application on your own computer to start, watch and read investigations. It shows the same saved
+            investigations as the command line. Build its pages once, which needs Node.js 22.18 or newer:
+          </p>
+          <CopyCommand command="(cd dashboard && npm ci && npm run build)" />
+          <p>Then start it. The browser opens by itself, and Ctrl+C ends it.</p>
+          <CopyCommand command="uv run --extra web newcomer serve" />
+          <p>
+            It listens only on your computer. The link that it prints gives access until it stops, so don&rsquo;t share it.
+          </p>
         </Part>
 
         <Part id="explanations">
@@ -207,7 +237,7 @@ export function Guide() {
 
         <Part id="repository">
           <ul>
-            {DOCS.map(({ title, body, path, missing }) => {
+            {DOCS.map(({ title, body, path }) => {
               const href = repoFile(path);
               return (
                 <li key={title} className="flex items-center justify-between gap-6 border-t border-line py-4 text-[15px]">
@@ -215,7 +245,7 @@ export function Guide() {
                     {href ? <a href={href} className={`font-medium text-ink ${LINK}`}>{title}</a> : <span className="font-medium text-ink">{title}</span>}
                     <span className="block text-sm">{body}</span>
                   </span>
-                  {!href && <span className="shrink-0 text-right text-[13px] text-faint">{path ? "Not published yet" : missing}</span>}
+                  {!href && <span className="shrink-0 text-right text-[13px] text-faint">Not published yet</span>}
                 </li>
               );
             })}

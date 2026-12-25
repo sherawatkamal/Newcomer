@@ -5,7 +5,7 @@ import { Changes } from "../sections/Changes";
 mount(
   "changelog",
   <>
-    <PageHeader title="Changelog" intro="What has been built so far. No version has been released yet." />
+    <PageHeader title="Changelog" intro="What has been built so far. The first version, 0.1.0-alpha, is a Developer Preview and not released yet." />
     <Changes />
   </>,
 );

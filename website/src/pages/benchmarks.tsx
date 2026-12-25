@@ -7,7 +7,7 @@ mount(
   <>
     <PageHeader
       title="Measured. Tested. Transparent."
-      intro="Historical development measurements on controlled samples, reported in full. They are not a promise about your project."
+      intro="Single runs on public projects and on small samples, with every failure. They are not a promise about your project."
     />
     <Benchmarks />
   </>,

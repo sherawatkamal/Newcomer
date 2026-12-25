@@ -29,8 +29,9 @@ npm run preview    # serves dist/
 |---|---|
 | Numbers, evaluation runs, limitations | `src/config/metrics.ts` |
 | Features and how far along each is | `src/config/features.ts` |
-| Planned command, PyPI status, license and contributing files | `src/config/site.ts` |
-| The investigation in the demo and the preview | `src/data/sample-investigation.json` |
+| Version, planned command, PyPI status, license and contributing files | `src/config/site.ts` |
+| The sample investigation on the homepage | `src/data/sample-investigation.json` |
+| The recorded runs in the playground, and their notices | `record.ts`, then `node record.ts` |
 | Changelog | `src/config/changelog.ts` |
 | Pages and where they are linked | `src/config/pages.ts` |
 | Colors and fonts | `src/index.css` |
@@ -53,8 +54,7 @@ descriptions are in each page's `index.html`.
 
 ## Add a page
 
-Each page is a real file, so GitHub Pages needs no routing. Add one only when its content is ready. Case
-studies, for example, are missing until there is a finished one.
+Each page is a real file, so GitHub Pages needs no routing. Add one only when its content is ready.
 
 1. Add it to `src/config/pages.ts`. That also puts it in the header or the footer.
 2. Copy another page's folder, such as `privacy/`, and change its title, description and script.
@@ -72,14 +72,14 @@ The logo files, and what each is for, are in `brand/`.
 `InvestigationReplay` shows any file that `parseTrace()` in `src/lib/trace.ts` accepts. That file
 defines the format, and a mistake stops the tests and the page with a message that names the field.
 
-The current file is a sample written by hand. Outcomes and statuses have the same names as in Newcomer's
-own records, but it isn't the format of `newcomer investigate --show ID --json`, so a real run
-must be converted first. Then set `kind` to `recorded` and rewrite `notice`. Check it for secrets and
-private paths, because everything in it becomes public.
+`sample-investigation.json` is written by hand, and always labeled as a sample. The other files are real runs, converted from
+`docs/demos/` by `record.ts`. Don't edit them: change `record.ts` and run `node record.ts`. The tests fail if they
+don't match the records. A `notice` must say what a run doesn't show. A development rerun is not
+an independent success. Check a new run for secrets and private paths, because everything in it becomes public.
 
-## Reuse in the local dashboard
+## Reuse
 
-These parts know nothing about the site around them, so the planned dashboard can use them too:
+These parts know nothing about the site around them, so other pages can use them too:
 
 - `src/index.css`: colors and fonts as Tailwind theme variables, with the meaning of each color
 - `src/components/investigation.tsx`: hypotheses, container timeline, experiments, diff and checks
@@ -99,6 +99,9 @@ The site belongs at <https://sherawatkamal.github.io/Newcomer/>. Nothing deploys
 
 If the repository gets another name or a domain of its own, change `src/config/urls.ts`. Its base path must
 match the repository's name exactly, capital letters included.
+
+The site that is online now is served from the `gh-pages` branch. Changing the source to GitHub Actions takes it over from
+there, so keep that branch: it is the way back.
 
 Search engines read `robots.txt` only at the root of a host, so the copy below `/Newcomer/` has no effect
 there. Give them the address of `sitemap.xml` directly, for example in Google Search Console.

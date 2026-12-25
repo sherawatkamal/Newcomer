@@ -4,7 +4,7 @@
 export const PHASES = ["reproduce", "diagnose", "repair", "verify"] as const;
 export type Phase = (typeof PHASES)[number];
 
-const STATUSES = ["proposed", "supported", "weakened", "intervention_validated", "repair_verified"] as const;
+const STATUSES = ["proposed", "supported", "weakened", "intervention_validated", "target_resolved", "repair_verified"] as const;
 export type HypothesisStatus = (typeof STATUSES)[number];
 
 const OUTCOMES = [
@@ -13,12 +13,12 @@ const OUTCOMES = [
 ] as const;
 export type ExperimentOutcome = (typeof OUTCOMES)[number];
 
-const VERDICTS = ["verified", "verified_without_regression_tests", "rejected", "inconclusive", "error"] as const;
+const VERDICTS = ["verified", "target_resolved", "rejected", "inconclusive", "error"] as const;
 export type Verdict = (typeof VERDICTS)[number];
 
 const EVENT_TYPES = [
   "contract", "run", "control", "hypothesis_proposed", "round_started", "experiment_finished",
-  "repair_proposed", "check", "verdict",
+  "diagnosis", "refused", "repair_proposed", "baseline", "check", "verdict",
 ] as const;
 
 const KINDS = ["runtime", "variable", "package", "edit", "observe"] as const;
@@ -62,6 +62,16 @@ export interface TestComparison {
   after: (typeof TEST_RESULTS)[number];
 }
 
+export interface Verification {
+  checks: Check[];
+  /** All tests, or only those with another result than before if `kept` counts the rest. */
+  tests: TestComparison[];
+  /** Tests that passed before, and how many of them still pass. Without it, they are counted in `tests`. */
+  kept?: { before: number; after: number };
+  verdict: Verdict;
+  reason: string;
+}
+
 export interface TraceEvent {
   /** Seconds since the start. */
   at: number;
@@ -88,7 +98,7 @@ export interface Trace {
   experiments: Experiment[];
   /** null if the investigation ended without one. */
   repair: { explanation: string; basedOn: string; patch: string } | null;
-  verification: { checks: Check[]; tests: TestComparison[]; verdict: Verdict; reason: string } | null;
+  verification: Verification | null;
   events: TraceEvent[];
 }
 
@@ -188,6 +198,10 @@ export function parseTrace(input: unknown): Trace {
       verdict: oneOf(from, "verdict", VERDICTS, "verification"),
       reason: text(from, "reason", "verification"),
     };
+    if (from.kept !== undefined) {
+      const kept = object(from.kept, "verification.kept");
+      verification.kept = { before: number(kept, "before", "verification.kept"), after: number(kept, "after", "verification.kept") };
+    }
   }
 
   let repair: Trace["repair"] = null;

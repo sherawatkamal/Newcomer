@@ -1,5 +1,5 @@
 /** Views of an investigation at one moment. The preview and the replay both use them. */
-import { Check as CheckIcon, Circle, CircleCheck, CircleDashed, CircleMinus, CircleX, ShieldCheck } from "lucide-react";
+import { Check as CheckIcon, Circle, CircleAlert, CircleCheck, CircleDashed, CircleMinus, CircleX, ShieldCheck } from "lucide-react";
 import type { ReactNode } from "react";
 import type { ExperimentOutcome, HypothesisStatus, Moment, Trace, Verdict } from "../lib/trace";
 import { parseDiff } from "../lib/trace";
@@ -9,6 +9,7 @@ const STATUS: Record<HypothesisStatus, { label: string; style: string; Icon: typ
   supported: { label: "Supported", style: "text-ink", Icon: Circle },
   weakened: { label: "Weakened", style: "text-warn", Icon: CircleMinus },
   intervention_validated: { label: "Intervention-validated", style: "text-code", Icon: CircleCheck },
+  target_resolved: { label: "Target resolved, needs review", style: "text-warn", Icon: CircleAlert },
   repair_verified: { label: "Repair verified", style: "text-code", Icon: ShieldCheck },
 };
 
@@ -27,7 +28,7 @@ const OUTCOME: Record<ExperimentOutcome, string> = {
 
 const VERDICT: Record<Verdict, string> = {
   verified: "Verified",
-  verified_without_regression_tests: "Verified, without regression tests",
+  target_resolved: "Target resolved, needs review",
   rejected: "Rejected",
   inconclusive: "Inconclusive",
   error: "Error",
@@ -89,11 +90,12 @@ export function ContainerTimeline({ trace, moment }: { trace: Trace; moment: Mom
                       title={`${experiment.id}: ${experiment.action}, ${experiment.finishedAt - experiment.startedAt} s`}
                       className={`absolute inset-y-1 flex items-center overflow-hidden whitespace-nowrap rounded-sm border-l-2 px-1.5 font-mono text-xs transition-[width] duration-500 ${color}`}
                       style={{
-                        left: `${((experiment.startedAt - start) / length) * 100}%`,
+                        left: `min(${((experiment.startedAt - start) / length) * 100}%, calc(100% - 14px))`,
                         width: `max(3px, calc(${((until - experiment.startedAt) / length) * 100}% - 2px))`,
                       }}
                     >
-                      {experiment.id}
+                      {/* In a long investigation, a short experiment has no room for its name. */}
+                      {(experiment.finishedAt - experiment.startedAt) / length > 0.1 && experiment.id}
                     </div>
                   );
                 })}
@@ -179,13 +181,15 @@ export function CheckList({ moment, detailed = true }: { moment: Moment; detaile
         <li key={check.name} className="grid grid-cols-[1.25rem_1fr] text-sm">
           {check.result === "passed" ? (
             <CheckIcon aria-hidden className="mt-1 size-3.5 text-code" />
-          ) : (
+          ) : check.result === "failed" ? (
             <CircleX aria-hidden className="mt-1 size-3.5 text-fail" />
+          ) : (
+            <CircleMinus aria-hidden className="mt-1 size-3.5 text-warn" />
           )}
           <div>
             <span className="font-medium capitalize">{check.name}</span>
             <span className="sr-only"> {check.result}</span>
-            {detailed && <span className="block text-[13px] text-soft">{check.detail}</span>}
+            {detailed && <span className="block [overflow-wrap:anywhere] text-[13px] text-soft">{check.detail}</span>}
           </div>
         </li>
       ))}
@@ -194,10 +198,16 @@ export function CheckList({ moment, detailed = true }: { moment: Moment; detaile
 }
 
 function TestResult({ result }: { result: string }) {
-  return <span className={result === "passed" ? "text-code" : "text-fail"}>{result}</span>;
+  const color = result === "passed" ? "text-code" : result === "failed" ? "text-fail" : "text-soft";
+  return <span className={color}>{result === "missing" ? "didn't run" : result}</span>;
 }
 
 export function TestTable({ trace }: { trace: Trace }) {
+  if (!trace.verification) return null;
+  const { tests, kept } = trace.verification;
+  if (tests.length === 0) {
+    return <p className="text-[13px] text-soft">{kept?.before ? "No test has another result than before." : "No test names could be read, so nothing can be compared."}</p>;
+  }
   return (
     <table className="w-full text-left text-[13px]">
       <thead className="text-faint">
@@ -208,9 +218,9 @@ export function TestTable({ trace }: { trace: Trace }) {
         </tr>
       </thead>
       <tbody>
-        {trace.verification?.tests.map((test) => (
+        {tests.map((test) => (
           <tr key={test.name} className="border-t border-line align-top">
-            <td className="py-2">{test.name}</td>
+            <td className="py-2 [overflow-wrap:anywhere]">{test.name}</td>
             <td className="py-2 pl-3"><TestResult result={test.before} /></td>
             <td className="py-2 pl-3"><TestResult result={test.after} /></td>
           </tr>
@@ -220,11 +230,16 @@ export function TestTable({ trace }: { trace: Trace }) {
   );
 }
 
+function look(verdict: Verdict) {
+  if (verdict === "verified") return { good: true, Icon: ShieldCheck };
+  return { good: false, Icon: verdict === "target_resolved" ? CircleAlert : CircleX };
+}
+
 export function VerdictLabel({ verdict }: { verdict: Verdict }) {
-  const good = verdict === "verified" || verdict === "verified_without_regression_tests";
+  const { good, Icon } = look(verdict);
   return (
     <span className={`inline-flex items-center gap-1.5 font-medium ${good ? "text-code" : "text-warn"}`}>
-      {good ? <ShieldCheck aria-hidden className="size-4" /> : <CircleX aria-hidden className="size-4" />}
+      <Icon aria-hidden className="size-4" />
       {VERDICT[verdict]}
     </span>
   );
@@ -234,19 +249,23 @@ export function VerdictLabel({ verdict }: { verdict: Verdict }) {
 export function VerdictPanel({ trace }: { trace: Trace }) {
   const verification = trace.verification;
   if (!verification) return null;
-  const good = verification.verdict === "verified" || verification.verdict === "verified_without_regression_tests";
-  const repaired = verification.tests.filter((test) => test.before === "failed" && test.after === "passed").length;
-  const passedBefore = verification.tests.filter((test) => test.before === "passed");
-  const kept = passedBefore.filter((test) => test.after === "passed").length;
-  const Icon = good ? ShieldCheck : CircleX;
+  const { good, Icon } = look(verification.verdict);
+  const count = (before: string) => verification.tests.filter((test) => test.before === before && test.after === "passed").length;
+  const repaired = count("failed");
+  const started = count("missing");
+  const kept = verification.kept ?? {
+    before: verification.tests.filter((test) => test.before === "passed").length,
+    after: count("passed"),
+  };
   return (
     <div className={`rounded-md border p-4 md:p-5 ${good ? "border-code/50 bg-code/10" : "border-warn/50 bg-warn/10"}`}>
       <p className={`flex items-center gap-3 text-2xl font-semibold tracking-tight ${good ? "text-code" : "text-warn"}`}>
         <Icon aria-hidden className="size-7 shrink-0" /> {VERDICT[verification.verdict]}
       </p>
       <p className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm font-medium">
-        <span>{repaired} failing {repaired === 1 ? "test" : "tests"} repaired</span>
-        <span>{kept} of {passedBefore.length} passing tests kept</span>
+        {repaired > 0 && <span>{repaired} failing {repaired === 1 ? "test" : "tests"} repaired</span>}
+        {started > 0 && <span>{started} {started === 1 ? "test" : "tests"} that couldn&rsquo;t run before now {started === 1 ? "passes" : "pass"}</span>}
+        <span>{kept.before > 0 ? `${kept.after} of ${kept.before} passing tests kept` : "No test is known to have passed before"}</span>
       </p>
       <p className="mt-2 text-sm text-soft">{verification.reason}</p>
     </div>

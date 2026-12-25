@@ -1,8 +1,8 @@
 /** Selected results for the homepage. All of them are on the Benchmarks page. */
-import { CircleCheck, CircleMinus } from "lucide-react";
 import { useLinks } from "../components/page";
+import { GRADES } from "../components/grades";
 import { ArrowLink, Section } from "../components/ui";
-import { evaluation, limitations, metrics } from "../config/metrics";
+import { limitations, metrics, publicEvaluation } from "../config/metrics";
 
 export function Results() {
   const { to } = useLinks();
@@ -12,7 +12,7 @@ export function Results() {
       id="results"
       tone="panel"
       title="Measured. Tested. Transparent."
-      intro="Early development results on controlled samples, with the runs that didn't work out. They are not a promise about your project."
+      intro="Single runs on past failures of public projects, with those that didn't work out. They are not a promise about your project."
       action={<ArrowLink href={to("benchmarks")}>All results and limits</ArrowLink>}
     >
       <div className="grid gap-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-16">
@@ -25,13 +25,13 @@ export function Results() {
         )}
         <div>
           <ul className="grid gap-px overflow-hidden rounded-lg border border-line bg-line sm:grid-cols-2">
-            {evaluation.runs.map((run) => {
-              const Icon = run.validated ? CircleCheck : CircleMinus;
+            {publicEvaluation.runs.map((run) => {
+              const { label, color, Icon } = GRADES[run.grade];
               return (
                 <li key={run.repo} className="flex items-center justify-between gap-3 bg-panel px-4 py-3.5">
-                  <span className="font-mono text-[13px]">{run.repo}</span>
-                  <span className={`flex items-center gap-1.5 text-[13px] font-medium ${run.validated ? "text-code" : "text-warn"}`}>
-                    <Icon aria-hidden className="size-4" /> {run.validated ? "Validated" : "Not validated"}
+                  <span className="font-mono text-[13px] [overflow-wrap:anywhere]">{run.repo}</span>
+                  <span className={`flex shrink-0 items-center gap-1.5 text-[13px] font-medium ${color}`}>
+                    <Icon aria-hidden className="size-4" /> {label}
                   </span>
                 </li>
               );

@@ -59,8 +59,7 @@ export function ArrowLink({ href, children }: { href: string; children: ReactNod
 
 const MATURITY: Record<Maturity, { label: string; style: string }> = {
   implemented: { label: "Implemented", style: "border-code/40 text-code" },
-  beta: { label: "Beta", style: "border-model/45 text-model" },
-  development: { label: "In development", style: "border-warn/45 text-warn" },
+  experimental: { label: "Experimental", style: "border-warn/45 text-warn" },
   planned: { label: "Planned", style: "border-line-strong border-dashed text-soft" },
 };
 

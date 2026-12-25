@@ -96,8 +96,8 @@ function VerifyArt() {
 
 const STAGES: { name: string; body: string; maturity: Maturity; Art: () => ReactNode }[] = [
   { name: "Reproduce", body: "Run the failing command twice in new containers. It must fail the same way.", maturity: "implemented", Art: ReproduceArt },
-  { name: "Investigate", body: "Test competing explanations, each with one change and a prediction.", maturity: "beta", Art: InvestigateArt },
-  { name: "Repair", body: "Turn the change that worked into a small patch. Your files stay untouched.", maturity: "development", Art: RepairArt },
+  { name: "Investigate", body: "Test competing explanations, each with one change and a prediction.", maturity: "experimental", Art: InvestigateArt },
+  { name: "Repair", body: "Turn the change that worked into a small patch. Your files stay untouched.", maturity: "experimental", Art: RepairArt },
   { name: "Verify", body: "Apply the patch to a clean copy and compare its tests, before and after.", maturity: "implemented", Art: VerifyArt },
 ];
 

@@ -34,7 +34,7 @@ const PARTS: Part[] = [
     cannot: "Reach your computer's services or local network. They do have internet access, to install packages.",
   },
   {
-    id: "diagnostic", name: "Diagnostic agent", hint: "Finds the cause", actor: "model", maturity: "beta",
+    id: "diagnostic", name: "Diagnostic agent", hint: "Finds the cause", actor: "model", maturity: "experimental",
     box: [40, 40, 310, 84],
     does: "Reads files and output, proposes competing hypotheses, and designs experiments with predictions.",
     gets: "The failure, the project's files on request, and the result of each experiment.",
@@ -48,9 +48,9 @@ const PARTS: Part[] = [
     cannot: "Prove a unique cause. Removing the failure is evidence, and it is reported that way.",
   },
   {
-    id: "repair", name: "Repair agent", hint: "Writes a small patch", actor: "model", maturity: "development",
+    id: "repair", name: "Repair agent", hint: "Writes a small patch", actor: "model", maturity: "experimental",
     box: [650, 40, 310, 84],
-    does: "Turns an intervention-validated diagnosis into the smallest change that lasts. Until it is ready, you can write the repair yourself.",
+    does: "Turns an intervention-validated diagnosis into the smallest change that lasts. You can also write the repair yourself.",
     gets: "The diagnosis, the change that worked, and the reason if an earlier patch was rejected.",
     cannot: "Touch tests, their settings or CI files, or apply anything to your own files.",
   },

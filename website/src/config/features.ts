@@ -1,9 +1,8 @@
 import type { LucideIcon } from "lucide-react";
-import { Boxes, FileClock, GitBranch, Repeat2, ShieldCheck, SquarePen, TestTubeDiagonal } from "lucide-react";
+import { Boxes, FileClock, GitBranch, LayoutDashboard, Repeat2, ShieldCheck, SquarePen, Stethoscope, TestTubeDiagonal } from "lucide-react";
 
-/** implemented: works and is tested. beta: works, with known gaps. development: being built.
- *  planned: not started. */
-export type Maturity = "implemented" | "beta" | "development" | "planned";
+/** implemented: works and is tested. experimental: works, but often doesn't succeed. planned: not available yet. */
+export type Maturity = "implemented" | "experimental" | "planned";
 
 export interface Feature {
   title: string;
@@ -27,7 +26,7 @@ export const features: Feature[] = [
   {
     title: "Competing hypotheses",
     icon: GitBranch,
-    maturity: "beta",
+    maturity: "experimental",
     actor: "model",
     body: "A local model reads the failure and the files it needs, then proposes explanations. It must have at least two before it may test any of them.",
     flag: "--diagnose",
@@ -50,9 +49,9 @@ export const features: Feature[] = [
   {
     title: "Targeted repair",
     icon: SquarePen,
-    maturity: "development",
+    maturity: "experimental",
     actor: "model",
-    body: "Turns an intervention-validated diagnosis into a small patch. You can already verify a repair you wrote yourself. Repairs written by the model are being built.",
+    body: "Turns an intervention-validated diagnosis into a small patch. It fails more often than it works, so read every patch. You can also verify a repair you wrote yourself.",
     flag: "--fix",
   },
   {
@@ -60,7 +59,7 @@ export const features: Feature[] = [
     icon: TestTubeDiagonal,
     maturity: "implemented",
     actor: "code",
-    body: "Applies the patch to a fresh copy in a clean container, installs everything again, and compares each test with a run without the patch.",
+    body: "Applies the patch to a fresh copy in a clean container, installs everything again, and compares each test with a run without the patch. Only pytest, node --test and Mocha name every test, so with others the result is at most “target resolved”.",
     flag: "--repairs",
   },
   {
@@ -70,5 +69,21 @@ export const features: Feature[] = [
     actor: "code",
     body: "Every event, command output and decision is saved in a SQLite file on your computer. Reopen any investigation later, or export all of it as JSON.",
     flag: "--show ID --json",
+  },
+  {
+    title: "Local dashboard",
+    icon: LayoutDashboard,
+    maturity: "implemented",
+    actor: "code",
+    body: "A web application on your own computer to start, watch and read investigations. It uses the same engine and the same saved records as the command line.",
+    flag: "newcomer serve",
+  },
+  {
+    title: "Setup check",
+    icon: Stethoscope,
+    maturity: "implemented",
+    actor: "code",
+    body: "Checks Git, Docker, memory, disk space and the model, and says what to do about what is missing. It installs and changes nothing.",
+    flag: "newcomer doctor",
   },
 ];

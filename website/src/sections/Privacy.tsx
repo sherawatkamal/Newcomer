@@ -21,7 +21,7 @@ const GROUPS = [
     title: "Risks to know about",
     items: [
       "Containers have internet access to install packages. The project's code and its dependencies could use it to transmit data, including the files copied into the container.",
-      "Ollama also offers cloud models, which it runs on its own servers. If you choose one, parts of your code leave your computer. The default model runs locally.",
+      "Ollama also offers cloud models, which it runs on its own servers. Newcomer refuses those that Ollama reports as such, but it can't check what a model server does with what it gets.",
       "Containers aren't a perfect boundary. Don't run code you believe is hostile.",
       "Reports hide what looks like a secret, but can miss some. Patches are saved unredacted.",
     ],

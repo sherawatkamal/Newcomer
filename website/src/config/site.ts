@@ -10,15 +10,18 @@ export const site = {
   sourcePublished: import.meta.env.VITE_SOURCE_PUBLISHED === "true",
   /** Branch that links to files point at. */
   branch: "main",
+  /** Not released yet. Say so until the tag and the release exist. */
+  version: "0.1.0-alpha",
+  stage: "Developer Preview",
   /** Turn on only once the package is really on PyPI under this name. */
   publishedToPyPI: false,
   plannedCommand: 'uvx newcomer investigate . --command "npm test" --fix',
-  /** The licence file's path, once the repository has one. */
-  licenseFile: null as string | null,
-  contributingFile: null as string | null,
+  license: "Apache 2.0",
+  licenseFile: "LICENSE",
+  contributingFile: "CONTRIBUTING.md",
 };
 
 /** The address of a file in the repository, or null while the source isn't published. */
-export function repoFile(path: string | null): string | null {
-  return site.sourcePublished && path ? `${site.githubUrl}/blob/${site.branch}/${path}` : null;
+export function repoFile(path: string): string | null {
+  return site.sourcePublished ? `${site.githubUrl}/blob/${site.branch}/${path}` : null;
 }

@@ -1,0 +1,309 @@
+{
+  "schema": "newcomer-site-trace/1",
+  "kind": "recorded",
+  "notice": "A development rerun, not an independent success. This case failed in its evaluation and in a first rerun. Newcomer was then improved with it in view, and this second rerun succeeded.",
+  "project": {
+    "name": "humanize",
+    "language": "Python",
+    "summary": "Formats numbers and time spans for people"
+  },
+  "contract": {
+    "setup": [
+      "python -m pip install -e '.[tests]'"
+    ],
+    "command": "python -c \"import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'\"",
+    "expectedError": "OverflowError",
+    "timeoutSeconds": 300
+  },
+  "hypotheses": [
+    {
+      "id": "H1",
+      "category": "application",
+      "statement": "The _abs_timedelta function uses datetime arithmetic (now - (now + delta)) which fails when the resulting date is outside Python's datetime range (year 1-9999)."
+    },
+    {
+      "id": "H2",
+      "category": "application",
+      "statement": "The fix is to use timedelta's built-in abs() method instead of datetime arithmetic to compute absolute timedeltas."
+    },
+    {
+      "id": "H3",
+      "category": "configuration",
+      "statement": "The Python version or datetime configuration is causing the overflow, but this is unlikely since Python 3.11+ should support the same datetime range."
+    }
+  ],
+  "experiments": [
+    {
+      "id": "exp1",
+      "hypothesisId": "H2",
+      "round": 1,
+      "slot": 1,
+      "kind": "edit",
+      "action": "Edit src/humanize/time.py: return delta",
+      "prediction": "python -c \"import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'\" passes",
+      "queuedAt": 80,
+      "startedAt": 81,
+      "finishedAt": 84,
+      "outcome": "different_failure",
+      "met": null,
+      "reason": "It fails in another way than before. The error type differs. A different failure may be progress or may hide the original one, so it doesn't decide the prediction. It isn't a repair.",
+      "output": "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n    import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'\n                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError"
+    },
+    {
+      "id": "exp2",
+      "hypothesisId": "H2",
+      "round": 2,
+      "slot": 1,
+      "kind": "edit",
+      "action": "Edit src/humanize/time.py: return -delta",
+      "prediction": "python -c \"import datetime as dt, humanize; assert humanize.precisedelta(dt.timedelta(days=-800_000)) == '2,191 years, 9 months and 10 days'\" passes",
+      "queuedAt": 97,
+      "startedAt": 97,
+      "finishedAt": 99,
+      "outcome": "target_passes",
+      "met": true,
+      "reason": "The failing command passes after the change. This is what was predicted.",
+      "output": "(no output)"
+    }
+  ],
+  "repair": {
+    "explanation": "The _abs_timedelta function in src/humanize/time.py uses datetime arithmetic (now - (now + delta)) to compute an absolute timedelta. When delta is a very large negative number (like -800,000 days), the intermediate date (now + delta) falls outside Python's datetime range (year 1-9999), causing an OverflowError. The fix is to use timedelta's negation (-delta) instead of datetime arithmetic, since timedelta can represent much larger ranges than datetime.",
+    "basedOn": "exp2",
+    "patch": "diff --git a/src/humanize/time.py b/src/humanize/time.py\nindex 7c4a28eb73a73764bef7563e05867285b046e8ea..d276f46fb122d79659c70ea9834fb42da655a388 100644\n--- a/src/humanize/time.py\n+++ b/src/humanize/time.py\n@@ -62,8 +62,7 @@ def _abs_timedelta(delta: dt.timedelta) -> dt.timedelta:\n         datetime.timedelta: Absolute timedelta.\n     \"\"\"\n     if delta.days < 0:\n-        now = _now()\n-        return now - (now + delta)\n+        return -delta\n     return delta\n"
+  },
+  "verification": {
+    "checks": [
+      {
+        "name": "policy",
+        "result": "passed",
+        "detail": "Nothing protected is changed. 3 lines in src/humanize/time.py."
+      },
+      {
+        "name": "patch",
+        "result": "passed",
+        "detail": "The saved patch was applied, checked by its hash."
+      },
+      {
+        "name": "setup",
+        "result": "passed",
+        "detail": "Installed from scratch."
+      },
+      {
+        "name": "environment",
+        "result": "passed",
+        "detail": "The same as without the patch."
+      },
+      {
+        "name": "target",
+        "result": "passed",
+        "detail": "The failing command passes now."
+      },
+      {
+        "name": "regression",
+        "result": "passed",
+        "detail": "python -m pytest: All 744 tests that passed before still pass."
+      }
+    ],
+    "tests": [],
+    "kept": {
+      "before": 744,
+      "after": 744
+    },
+    "verdict": "verified",
+    "reason": "The original failure is gone, and everything that passed before still passes."
+  },
+  "events": [
+    {
+      "at": 0,
+      "phase": "reproduce",
+      "actor": "code",
+      "type": "contract",
+      "title": "Contract frozen",
+      "detail": "Setup, failing command and expected error can't change from here on."
+    },
+    {
+      "at": 12,
+      "phase": "reproduce",
+      "actor": "code",
+      "type": "run",
+      "title": "Run 1 failed",
+      "detail": "In a new container."
+    },
+    {
+      "at": 12,
+      "phase": "reproduce",
+      "actor": "code",
+      "type": "run",
+      "title": "Run 2 failed",
+      "detail": "In another new container."
+    },
+    {
+      "at": 12,
+      "phase": "reproduce",
+      "actor": "code",
+      "type": "run",
+      "title": "Both runs compared",
+      "detail": "The exit code, the errors, their messages and places are the same."
+    },
+    {
+      "at": 29,
+      "phase": "reproduce",
+      "actor": "code",
+      "type": "control",
+      "title": "Control run failed too",
+      "detail": "The prepared image shows the failure without any change: OverflowError."
+    },
+    {
+      "at": 72,
+      "phase": "diagnose",
+      "actor": "model",
+      "type": "hypothesis_proposed",
+      "title": "H1 proposed",
+      "detail": "The _abs_timedelta function uses datetime arithmetic (now - (now + delta)) which fails when the resulting date is outside Python's datetime range (year 1-9999).",
+      "hypothesisId": "H1"
+    },
+    {
+      "at": 72,
+      "phase": "diagnose",
+      "actor": "model",
+      "type": "hypothesis_proposed",
+      "title": "H2 proposed",
+      "detail": "The fix is to use timedelta's built-in abs() method instead of datetime arithmetic to compute absolute timedeltas.",
+      "hypothesisId": "H2"
+    },
+    {
+      "at": 72,
+      "phase": "diagnose",
+      "actor": "model",
+      "type": "hypothesis_proposed",
+      "title": "H3 proposed",
+      "detail": "The Python version or datetime configuration is causing the overflow, but this is unlikely since Python 3.11+ should support the same datetime range.",
+      "hypothesisId": "H3"
+    },
+    {
+      "at": 80,
+      "phase": "diagnose",
+      "actor": "model",
+      "type": "round_started",
+      "title": "exp1 proposed",
+      "detail": "Edit src/humanize/time.py: return delta, to test H2."
+    },
+    {
+      "at": 84,
+      "phase": "diagnose",
+      "actor": "code",
+      "type": "experiment_finished",
+      "title": "exp1: undecided",
+      "detail": "It fails in another way than before. The error type differs. A different failure may be progress or may hide the original one, so it doesn't decide the prediction. It isn't a repair.",
+      "experimentId": "exp1",
+      "hypothesisId": "H2"
+    },
+    {
+      "at": 97,
+      "phase": "diagnose",
+      "actor": "model",
+      "type": "round_started",
+      "title": "exp2 proposed",
+      "detail": "Edit src/humanize/time.py: return -delta, to test H2."
+    },
+    {
+      "at": 99,
+      "phase": "diagnose",
+      "actor": "code",
+      "type": "experiment_finished",
+      "title": "exp2: came out as predicted",
+      "detail": "The predicted change removed the failure in exp2. Other changes might too.",
+      "experimentId": "exp2",
+      "hypothesisId": "H2",
+      "status": "intervention_validated"
+    },
+    {
+      "at": 106,
+      "phase": "diagnose",
+      "actor": "code",
+      "type": "diagnosis",
+      "title": "Diagnosis accepted",
+      "detail": "The change that H2 calls for removed the original failure, as predicted. This is strong evidence, not proof of a unique root cause, and not a verified repair."
+    },
+    {
+      "at": 107,
+      "phase": "repair",
+      "actor": "code",
+      "type": "repair_proposed",
+      "title": "Patch created",
+      "detail": "From the change in exp2. Nothing is applied to the user's files."
+    },
+    {
+      "at": 107,
+      "phase": "verify",
+      "actor": "code",
+      "type": "check",
+      "title": "Policy: passed",
+      "detail": "Nothing protected is changed. 3 lines in src/humanize/time.py.",
+      "check": "policy"
+    },
+    {
+      "at": 126,
+      "phase": "verify",
+      "actor": "code",
+      "type": "baseline",
+      "title": "Run without the patch recorded",
+      "detail": "In a new container, to compare with."
+    },
+    {
+      "at": 128,
+      "phase": "verify",
+      "actor": "code",
+      "type": "check",
+      "title": "Patch: passed",
+      "detail": "The saved patch was applied, checked by its hash.",
+      "check": "patch"
+    },
+    {
+      "at": 141,
+      "phase": "verify",
+      "actor": "code",
+      "type": "check",
+      "title": "Setup: passed",
+      "detail": "Installed from scratch.",
+      "check": "setup"
+    },
+    {
+      "at": 141,
+      "phase": "verify",
+      "actor": "code",
+      "type": "check",
+      "title": "Environment: passed",
+      "detail": "The same as without the patch.",
+      "check": "environment"
+    },
+    {
+      "at": 147,
+      "phase": "verify",
+      "actor": "code",
+      "type": "check",
+      "title": "Target: passed",
+      "detail": "The failing command passes now.",
+      "check": "target"
+    },
+    {
+      "at": 147,
+      "phase": "verify",
+      "actor": "code",
+      "type": "check",
+      "title": "Regression: passed",
+      "detail": "python -m pytest: All 744 tests that passed before still pass.",
+      "check": "regression"
+    },
+    {
+      "at": 148,
+      "phase": "verify",
+      "actor": "code",
+      "type": "verdict",
+      "title": "Verified",
+      "detail": "The original failure is gone, and everything that passed before still passes.",
+      "status": "repair_verified",
+      "hypothesisId": "H2"
+    }
+  ]
+}

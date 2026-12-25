@@ -1,4 +1,8 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import type { RecordedName } from "../../record.ts";
+import { convert, RECORDED, recordPath } from "../../record.ts";
+import { recordedTraces } from "../data/recorded";
 import { sampleTrace as trace } from "../data/sample";
 import file from "../data/sample-investigation.json";
 import { keyMoments, momentAt, parseDiff, parseTrace } from "./trace";
@@ -92,5 +96,28 @@ describe("parseDiff", () => {
     expect(lines.find((line) => line.kind === "removed")).toMatchObject({ before: 3 });
     expect(lines.find((line) => line.kind === "added")).toMatchObject({ after: 3 });
     expect(lines.at(-1)).toMatchObject({ kind: "context", text: "}", before: 5, after: 5 });
+  });
+});
+
+describe("the recorded runs", () => {
+  const names = Object.keys(RECORDED) as RecordedName[];
+
+  it.each(names)("%s is what its saved record says", (name) => {
+    const converted = convert(JSON.parse(readFileSync(recordPath(name), "utf8")), name);
+    const shown = recordedTraces.find((item) => item.project.name === name);
+    expect(shown).toEqual(parseTrace(JSON.parse(JSON.stringify(converted))));
+    expect(shown?.kind).toBe("recorded");
+  });
+
+  it("never call a development rerun a success, or an unverified patch verified", () => {
+    const [humanize, listmonk, graphql] = recordedTraces;
+    expect(humanize?.notice).toContain("not an independent success");
+    expect(humanize?.verification).toMatchObject({ verdict: "verified", kept: { before: 744, after: 744 } });
+    expect(listmonk?.notice).toContain("breaks with mcp 1.30.0");
+    expect(graphql?.notice).toContain("wrong patch");
+    for (const item of [listmonk, graphql]) {
+      expect(item?.verification?.verdict).toBe("target_resolved");
+      expect(JSON.stringify(item?.events.map((event) => event.status))).not.toContain("repair_verified");
+    }
   });
 });

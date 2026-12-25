@@ -61,7 +61,7 @@ export function InvestigationReplay({ trace }: { trace: Trace }) {
       </p>
 
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-line px-4 py-2 md:px-5">
-        <p className="font-mono text-[13px]">
+        <p className="min-w-0 font-mono text-[13px] [overflow-wrap:anywhere]">
           {trace.project.name} <span className="text-faint">$</span> {trace.contract.command}
         </p>
         {moment.finished && trace.verification && (

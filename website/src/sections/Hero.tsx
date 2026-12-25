@@ -1,6 +1,7 @@
 import { Boxes, HardDrive, Play, ShieldCheck } from "lucide-react";
 import { ProductPreview } from "../components/ProductPreview";
 import { GitHubLink, PrimaryLink, SecondaryLink, WIDTH } from "../components/ui";
+import { site } from "../config/site";
 import { sampleTrace } from "../data/sample";
 
 const PRINCIPLES = [
@@ -26,7 +27,10 @@ export function Hero() {
             <PrimaryLink href="#demo"><Play aria-hidden className="size-4" /> Watch it work</PrimaryLink>
             <SecondaryLink href="#quick-start">Get started</SecondaryLink>
           </div>
-          <p className="mt-4 text-[15px]"><GitHubLink label="View GitHub" /></p>
+          <p className="mt-4 flex flex-wrap gap-x-6 gap-y-1 text-[15px]">
+            <GitHubLink label="View GitHub" />
+            <span className="text-soft">{site.stage}, {site.version}, not released yet</span>
+          </p>
           <ul className="mt-8 grid gap-4 border-t border-line pt-6 sm:grid-cols-3 lg:grid-cols-1 lg:gap-3">
             {PRINCIPLES.map(({ Icon, title, body }) => (
               <li key={title} className="grid grid-cols-[1.25rem_1fr] gap-x-3 text-[15px]">

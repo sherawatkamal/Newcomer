@@ -17,7 +17,7 @@ const FILES = [
 
 const SMALL = [
   { Icon: FileClock, title: "A trace you can reopen", body: "Every event, output and decision is saved on your computer, and can be exported as JSON." },
-  { Icon: PencilLine, title: "Works without a model", body: "Write your own hypotheses or repairs in a JSON file, and let Newcomer test them." },
+  { Icon: PencilLine, title: "Works without a model", body: "Write your own hypotheses or repairs in a JSON file, and let Newcomer test them. These parts are the most dependable." },
   { Icon: Cpu, title: "Bounded runs", body: "Limits for rounds, experiments and time, each with an option to change it." },
 ];
 

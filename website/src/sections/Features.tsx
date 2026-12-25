@@ -7,7 +7,7 @@ export function Features() {
       id="features"
       tone="panel"
       title="Every feature, and how far along it is"
-      intro="Implemented parts work and are tested. Beta parts work, with known gaps."
+      intro="Implemented parts work and are tested. Experimental parts run, but often don't succeed."
     >
       <ActorKey />
       <ul className="mt-8 border-b border-line">
