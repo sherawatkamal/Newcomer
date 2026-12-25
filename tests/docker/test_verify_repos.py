@@ -28,7 +28,7 @@ def test_the_known_repair_is_verified_from_scratch(tmp_path: Path, folder: str) 
         assert result.suites[0].before.counts.passed == KEPT[folder]
         assert result.suites[0].now_passing
     else:
-        assert (result.verdict, case.code) == ("verified_without_regression_tests", 3), result.reason
+        assert (result.verdict, case.code) == ("target_resolved", 3), result.reason
 
     # The patch on disk is the one that was applied, and Git accepts it in the user's own copy.
     (state,) = found.repairs

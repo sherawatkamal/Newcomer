@@ -193,8 +193,13 @@ A loop in `agent.py` around one conversation with the model. The prompt and tool
 - After a `different_failure`, the model sees the new error with the changed code around it, and has to
   choose: correct the change, or build on it.
 - Every request sends the whole conversation again. So a part of a file is 4000 characters, lines that
-  are still in the conversation are not sent twice (unless fewer than 40 are asked for), and from 12000 tokens on, old replies are replaced by
-  one line each. What was replaced can be asked for again.
+  are still in the conversation are not sent twice (a short part at most two more times), and from 12000
+  tokens on, old replies are replaced by one line each. What was replaced can be asked for again.
+- Reading in small steps wastes tokens, so a request for fewer than 40 lines gets the whole function or class
+  around them, or at least 80 lines. The third part of one file comes with an outline of it. After six
+  parts in a row, reading is refused until the model searches, tests or repairs something.
+- A search shows the definition if it finds exactly one. Lock files can't be paged through: a
+  search in them shows a package's whole entry.
 - No experiment before there are two hypotheses, so that something is compared.
 - A refused call says why. A call may be repeated once; after that it is refused. Four
   replies in a row without a usable call end the investigation, and so do three refused claims.
@@ -239,7 +244,10 @@ image, so it lists every file as added.
 
 **How tests are compared.** By name, if the names agree with the runner's own totals: pytest
 (the controller asks for its JUnit file with `PYTEST_ADDOPTS`, set the same way with and without
-the patch) and `node --test`. By totals and failing names for `unittest`, or if names and
+the patch), `node --test` and Mocha. Mocha has no format for this that can't be mixed with the
+tests' own output, so its normal output is read. Names count only if its indentation, totals and
+list of failures agree, for one run whose output wasn't cut. Pending and skipped tests look the same
+there. If the names aren't certain, the best result is `target_resolved`. By totals and failing names for `unittest`, or if names and
 totals disagree. Otherwise by exit code only, and the report says so.
 
 - A test that passed must still exist and pass. Skipped or missing is a regression.
@@ -261,13 +269,13 @@ Otherwise the result is `inconclusive`.
 | Verdict | Exit code | Meaning |
 |---|---|---|
 | `verified` | 0 | The original failure is gone, and everything that passed before still passes |
-| `verified_without_regression_tests` | 3 | The original failure is gone, but nothing that passed before could be compared |
+| `target_resolved` | 3 | The original failure is gone, but nothing that passed before could be compared |
 | `rejected` | 1 | It breaks the policy, doesn't apply, leaves the failure, or breaks something |
 | `inconclusive` | 5 | Not enough evidence, such as a timeout or an unexplained difference |
 | `error` | 2 | The verification itself broke |
 
 With several repairs, the first verdict in the order `verified`,
-`verified_without_regression_tests`, `error`, `inconclusive`, `rejected` gives the exit code.
+`target_resolved`, `error`, `inconclusive`, `rejected` gives the exit code.
 
 **Not detected:** application code that pretends to succeed, such as one that knows the tests'
 expected values; a change to a test runner while it runs; a test that swaps places with another

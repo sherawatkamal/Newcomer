@@ -50,7 +50,7 @@ def test_a_check_of_the_behavior_tells_wrong_from_right(
     # The failing command alone can't tell them apart.
     assert [c.result for c in wrong.checks if c.name == "target"] == ["passed"]
     assert wrong.verdict == "rejected" and "behavior you asked for is not there" in wrong.reason
-    assert good.verdict == "verified_without_regression_tests", good.reason
+    assert good.verdict == "target_resolved", good.reason
     assert "your check of the behavior passed" in good.reason
 
     # Frozen before any repair, and part of what every repair was measured against.
@@ -69,7 +69,7 @@ def test_without_the_check_the_wrong_repair_is_accepted_but_needs_review(tmp_pat
         broken_repo(tmp_path, "rate-cache"), "node src/main.js", [WRONG["rate-cache"]], "--check", check
     )
     (result,) = verdicts(case.finish())
-    assert result.verdict == "verified_without_regression_tests"
+    assert result.verdict == "target_resolved"
     assert "the patch may still be wrong: review it" in " ".join(case.stdout.split())
 
 

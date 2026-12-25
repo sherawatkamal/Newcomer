@@ -1,0 +1,29 @@
+{
+  "humanize": {
+    "database": "humanize-dev.db",
+    "investigation": "inv-20261225-104628-34e1ee",
+    "kind": "development rerun",
+    "project": "https://github.com/python-humanize/humanize",
+    "commit": "d16e6352c9785c5ab86de0133222bd22e89b0db2",
+    "license": "MIT",
+    "note": "Not an independent evaluation success. In its evaluation this case failed, and so did a first rerun. The tool was then improved with this case in view, and this second rerun succeeded."
+  },
+  "listmonk-mcp": {
+    "database": "real/real.db",
+    "investigation": "inv-20261225-110216-6223f4",
+    "kind": "evaluation run",
+    "project": "https://github.com/rhnvrm/listmonk-mcp",
+    "commit": "ffb546903978698c8a49dbd8122a3714e81e9948",
+    "license": "MIT",
+    "note": "Not a verified repair: the failing command passes, but no test could start before the patch. The patch works with version 2 of the mcp package and breaks with version 1, which the project still allows."
+  },
+  "graphql-upload-minimal": {
+    "database": "real/real.db",
+    "investigation": "inv-20261225-111433-4e88c0",
+    "kind": "evaluation run",
+    "project": "https://github.com/flash-oss/graphql-upload-minimal",
+    "commit": "af3db0c55d9de77599f089246d29272518c9199b",
+    "license": "MIT",
+    "note": "Not a verified repair, and graded as wrong: the patch makes one file loadable again, but the other files of the same folder still can't be loaded."
+  }
+}

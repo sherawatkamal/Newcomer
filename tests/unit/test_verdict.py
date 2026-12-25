@@ -160,8 +160,8 @@ def baseline(problem: str = "") -> RegressionBaseline:
     [
         ([("target", "passed"), ("regression", "passed")], "verified"),
         ([("target", "passed"), ("regression", "passed"), ("regression", "unavailable")], "verified"),
-        ([("target", "passed"), ("regression", "unavailable")], "verified_without_regression_tests"),
-        ([("target", "passed")], "verified_without_regression_tests"),
+        ([("target", "passed"), ("regression", "unavailable")], "target_resolved"),
+        ([("target", "passed")], "target_resolved"),
         ([("target", "passed"), ("regression", "unclear")], "inconclusive"),
         ([("target", "unclear"), ("regression", "failed")], "rejected"),
         ([("target", "passed"), ("regression", "passed"), ("policy", "failed")], "rejected"),
@@ -177,7 +177,17 @@ def test_the_verdict(checks: list[tuple[str, str]], verdict: str) -> None:
 
 def test_a_regression_command_that_could_not_be_used_prevents_full_verification() -> None:
     checks = [check("target", "passed"), check("regression", "passed")]
-    assert decide(checks, baseline("it took too long"))[0] == "verified_without_regression_tests"
+    assert decide(checks, baseline("it took too long"))[0] == "target_resolved"
+
+
+def test_tests_without_certain_names_prevent_full_verification() -> None:
+    """Also if another regression command passed."""
+    checks = [check("target", "passed"), check("regression", "passed"), check("regression", "unavailable")]
+    known = baseline()
+    unnamed = known.regression[0].model_copy(update={"names_missing": "Mocha ran, but it is cut"})
+    both = known.model_copy(update={"regression": (*known.regression, unnamed)})
+    verdict, reason = decide(checks, both)
+    assert verdict == "target_resolved" and "can't be compared one by one" in reason
 
 
 def one_run(exit_code: int | None, output: str = "", problem: str = "") -> SuiteRun:
@@ -205,6 +215,6 @@ def test_a_check_of_the_behavior_must_pass(before: SuiteRun, after: SuiteRun, re
 def test_checks_of_the_behavior_are_no_regression_tests() -> None:
     passed = [("target", "passed"), ("acceptance", "passed")]
     verdict, reason = decide([check(*one) for one in passed], baseline())
-    assert verdict == "verified_without_regression_tests"
+    assert verdict == "target_resolved"
     assert "your check of the behavior passed" in reason
     assert decide([check(*passed[0]), check("acceptance", "failed")], baseline())[0] == "rejected"

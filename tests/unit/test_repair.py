@@ -5,6 +5,7 @@ tests/docker/test_repair.py.
 """
 
 import asyncio
+import json
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,7 +20,15 @@ from newcomer.investigate.fingerprint import fingerprint
 from newcomer.investigate.profile import profile_repo
 from newcomer.investigate.repair import repair
 from newcomer.investigate.repair_prompts import REPAIRER, TOOLS
-from newcomer.investigate.report import exit_code, render_terminal, render_trace
+from newcomer.investigate.report import (
+    exit_code,
+    final_outcome,
+    history,
+    render_history,
+    render_terminal,
+    render_trace,
+    to_json,
+)
 from newcomer.investigate.schemas import (
     Conclusion,
     Diagnosis,
@@ -172,6 +181,8 @@ def test_validated_edits_become_the_patch_without_the_model(go: Go) -> None:
     assert (candidate.source, candidate.based_on) == ("experiment", "exp1")
     assert [edit.model_dump() for edit in candidate.proposal.edits] == [EDIT]
     assert found.hypotheses[0].status == "repair_verified"
+    ended = final_outcome(found)
+    assert (ended.result, ended.verified, ended.needs_review) == ("verified", True, False)
     assert exit_code(found) == 0
     assert "[x] What worked before still works" in screen and "without asking the model: exp1" in screen
     assert "H1, exp1: its edits are the patch" in trace
@@ -179,7 +190,7 @@ def test_validated_edits_become_the_patch_without_the_model(go: Go) -> None:
 
 def test_a_temporary_change_needs_the_model(go: Go) -> None:
     found, model, screen, _ = go(
-        fix("rich==13.9.4"), table={"rich==13.9.4": ("verified_without_regression_tests", "No tests.")}
+        fix("rich==13.9.4"), table={"rich==13.9.4": ("target_resolved", "No tests.")}
     )
     told = model.received[0]
     for text in ("rich 13.9.4", "no longer exists", "It is zero.", "rich>=13", "ZeroDivisionError", "pytest"):
@@ -189,9 +200,27 @@ def test_a_temporary_change_needs_the_model(go: Go) -> None:
     assert exit_code(found) == 3
     assert "the patch may still be wrong: review it" in screen
     assert found.hypotheses[0].status == "target_resolved" and "repair verified" not in screen
+    ended = final_outcome(found)
+    assert (ended.result, ended.verified, ended.needs_review) == ("target_resolved", False, True)
+    assert (ended.exit_code, ended.candidate_id) == (3, "fix1")
     assert "No checks of the behavior (--accept)" in screen
     assert "[ ] What worked before still works (nothing that passed before could show it)" in screen
     assert found.repairer and found.repairer.input_tokens == 100
+
+
+def test_the_history_and_the_json_say_the_same(go: Go, tmp_path: Path) -> None:
+    go(fix("rich==13.9.4"), table={"rich==13.9.4": ("target_resolved", "No tests.")})
+    with EventStore(tmp_path / "db") as store:
+        store.append("later", "investigation_started", {"repo": "b", "snapshot_sha256": "s", "notes": []})
+        later, first = history(store)
+        exported = json.loads(to_json(store, read_investigation(store, "inv"), tmp_path / "patches"))
+    assert (later.id, later.result, later.verified) == ("later", "unfinished", False)
+    assert (first.id, first.command, first.result, first.verified) == (
+        "inv", "python app.py", "target_resolved", False,
+    )  # fmt: skip
+    assert "target resolved" in render_history([later, first])
+    assert exported["outcome"]["verified"] is False and exported["outcome"]["needs_review"] is True
+    assert '"verified"' not in json.dumps(exported).replace('"verified": false', "")
 
 
 def test_a_rejection_goes_back_to_the_model(go: Go) -> None:

@@ -88,7 +88,7 @@ class _Verification:
 
     def result(self, verdict: Verdict, reason: str) -> VerificationResult:
         limits = [*self.limits, *(limit for suite in self.suites for limit in suite.limits)]
-        if verdict in ("verified", "verified_without_regression_tests"):
+        if verdict in ("verified", "target_resolved"):
             limits += ALWAYS
         return VerificationResult(
             candidate_id=self.candidate.id,
@@ -443,7 +443,7 @@ class Verifier:
 
     def _update_hypothesis(self, candidate: RepairCandidate, result: VerificationResult) -> None:
         name = candidate.proposal.hypothesis_id
-        if not name or result.verdict not in ("verified", "verified_without_regression_tests"):
+        if not name or result.verdict not in ("verified", "target_resolved"):
             return
         known = read_investigation(self.recorder.store, self.recorder.id).hypotheses
         status = next((state.status for state in known if state.hypothesis.id == name), None)

@@ -1,0 +1,168 @@
+
+> graphql-upload-minimal@1.6.4 test
+> mocha test --recursive
+
+
+
+  GraphQLUpload
+    ✓ `GraphQLUpload` scalar `parseValue` with a valid value.
+    ✓ `GraphQLUpload` scalar `parseValue` with an invalid value.
+    ✓ `GraphQLUpload` scalar `parseLiteral`.
+    ✓ `GraphQLUpload` scalar `serialize`.
+
+  Upload
+    ✓ `Upload` class resolving a file.
+    ✓ `Upload` class with a handled rejection.
+    ✓ `Upload` class with an unhandled rejection.
+
+  graphqlUploadExpress
+    ✓ `graphqlUploadExpress` with a non multipart request.
+    ✓ `graphqlUploadExpress` with a multipart request.
+    ✓ `graphqlUploadExpress` with a multipart request and option `processRequest`.
+    ✓ `graphqlUploadExpress` with a multipart request and option `processRequest` throwing an exposed HTTP error.
+    ✓ `graphqlUploadExpress` with a multipart request following middleware throwing an error.
+
+  graphqlUploadKoa
+    ✓ `graphqlUploadKoa` with a non multipart request.
+    ✓ `graphqlUploadKoa` with a multipart request.
+    ✓ `graphqlUploadKoa` with a multipart request and option `processRequest`.
+    ✓ `graphqlUploadKoa` with a multipart request and option `processRequest` throwing an error.
+    ✓ `graphqlUploadKoa` with a multipart request and following middleware throwing an error.
+
+  ignoreStream
+    ✓ `ignoreStream` ignores errors.
+    ✓ `ignoreStream` resumes a paused stream.
+
+  object-utils
+    ✓ should not allow broken paths
+    ✓ should not allow missing paths
+    ✓ should not prototype pollute
+    ✓ should set deep path
+
+  processRequest serverless
+    data validation
+      ✓ should throw if headers do not have right content-type
+      ✓ should throw if GCF request has no .rawBody
+      ✓ should throw if Azure request has no .body
+      ✓ should throw if AWS Lambda event has no .body
+      ✓ should throw trying to do serverless in non-serverless environment
+    data processing
+      1) `processRequest` with environment="lambda"
+      2) `processRequest` with environment="gcf"
+      3) `processRequest` with environment="azure" (context)
+      4) `processRequest` with environment="azure" (return)
+
+  processRequest
+    ✓ should throw if request is not a ReadableStream
+    5) `processRequest` with a single file and default `createReadStream` options.
+    ✓ `processRequest` with a single file and custom `createReadStream` options.
+    ✓ `processRequest` with a single file, batched.
+    ✓ `processRequest` with deduped files.
+    ✓ `processRequest` with unconsumed uploads.
+    ✓ `processRequest` with an extraneous multipart form field file.
+    ✓ `processRequest` with a missing multipart form field file.
+    ✓ `processRequest` with option `maxFiles`.
+    ✓ `processRequest` with option `maxFiles` and an interspersed extraneous file.
+    ✓ `processRequest` with option `maxFileSize`.
+    ✓ `processRequest` with option `maxFieldSize`.
+    ✓ `processRequest` with an aborted request and immediate stream creation.
+    ✓ `processRequest` with an aborted request and delayed stream creation.
+    ✓ `processRequest` with multipart form field `map` misordered before `operations`.
+    ✓ `processRequest` with multipart form field file misordered before `map`.
+    ✓ `processRequest` with multipart form fields `map` and file missing.
+    ✓ `processRequest` with multipart form fields `'operations'`, `map` and file missing.
+    ✓ `processRequest` with invalid multipart form field `operations` JSON and a small file.
+    ✓ `processRequest` with invalid multipart form field `operations` JSON and a large file.
+    ✓ `processRequest` with invalid multipart form field `operations` type.
+    ✓ `processRequest` with invalid multipart form field `map` JSON.
+    ✓ `processRequest` with invalid multipart form field `map` type.
+    ✓ `processRequest` with invalid multipart form field `map` entry type.
+    ✓ `processRequest` with invalid multipart form field `map` entry array item type.
+    ✓ `processRequest` with invalid multipart form field `map` entry array item object path.
+
+
+  53 passing (419ms)
+  5 failing
+
+  1) processRequest serverless
+       data processing
+         `processRequest` with environment="lambda":
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+65536 !== 16384
+
+      + expected - actual
+
+      -65536
+      +16384
+      
+      at Context.<anonymous> (test/public/processRequest.serverless.test.js:182:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+
+  2) processRequest serverless
+       data processing
+         `processRequest` with environment="gcf":
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+65536 !== 16384
+
+      + expected - actual
+
+      -65536
+      +16384
+      
+      at Context.<anonymous> (test/public/processRequest.serverless.test.js:215:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+
+  3) processRequest serverless
+       data processing
+         `processRequest` with environment="azure" (context):
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+65536 !== 16384
+
+      + expected - actual
+
+      -65536
+      +16384
+      
+      at Context.<anonymous> (test/public/processRequest.serverless.test.js:249:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+
+  4) processRequest serverless
+       data processing
+         `processRequest` with environment="azure" (return):
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+65536 !== 16384
+
+      + expected - actual
+
+      -65536
+      +16384
+      
+      at Context.<anonymous> (test/public/processRequest.serverless.test.js:283:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+
+  5) processRequest
+       `processRequest` with a single file and default `createReadStream` options.:
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+65536 !== 16384
+
+      + expected - actual
+
+      -65536
+      +16384
+      
+      at Server.<anonymous> (test/public/processRequest.test.js:46:17)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+
+
+
+

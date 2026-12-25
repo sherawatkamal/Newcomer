@@ -5,6 +5,7 @@ the policy, the budgets, the judging and the event store.
 """
 
 import asyncio
+import itertools
 import json
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -57,6 +58,18 @@ FILES = {
     "tests/test_app.py": "def test_app():\n    assert True\n",
     "requirements.txt": "rich==14.0.0\n",
     "long.txt": "".join(f"line {n};\n" for n in range(1, 101)),
+    "shop.py": "".join(
+        f"class Shelf{n}:\n    def total_{n}(self):\n"
+        + "".join(f"        step_{n}_{k} = {k}\n" for k in range(30))
+        + f"        return step_{n}_0\n\n\n"
+        for n in range(12)
+    ),
+    "uv.lock": "version = 1\n\n"
+    + "".join(
+        f'[[package]]\nname = "pack{n}"\nversion = "{n}.0"\n'
+        f'dependencies = [\n    {{ name = "pack{n + 1}" }},\n]\n\n'
+        for n in range(60)
+    ),
 }
 FAILURE = (
     "Traceback (most recent call last):\n"
@@ -762,9 +775,17 @@ def test_each_exhausted_budget_is_named(investigate: Investigate, limit: dict[st
     assert reason in done.diagnosis.reason
 
 
-def reading(first: int | None = None, last: int | None = None) -> Turn:
+_ids = itertools.count()
+
+
+def reading(first: int | None = None, last: int | None = None, path: str = "long.txt") -> Turn:
     lines = {"first_line": first, "last_line": last}
-    return call("read_file", path="long.txt", **{name: n for name, n in lines.items() if n})
+    arguments = {"path": path, **{name: n for name, n in lines.items() if n}}
+    return together(ToolCall(f"read-{next(_ids)}", "read_file", arguments))
+
+
+def searching(text: str, **more: str) -> Turn:
+    return together(ToolCall(f"search-{next(_ids)}", "search_files", {"text": text, **more}))
 
 
 def test_the_same_lines_are_not_sent_twice(investigate: Investigate) -> None:
@@ -778,6 +799,53 @@ def test_the_same_lines_are_not_sent_twice(investigate: Investigate) -> None:
     assert "lines 61 to 100 of 100 (lines 50 to 60 are shown above)" in further
     assert "line 60;" not in further and "line 100;" in further
     assert "line 10;" in few and "line 21;" not in few, "a few lines cost less than asking again"
+
+
+def test_a_short_part_becomes_the_whole_function(investigate: Investigate) -> None:
+    done = investigate(reading(50, 55, "shop.py"), suspect("H1"), turns=2)
+    shown = json.loads(done.model.received[1])[0]
+    # Shelf1 with its method, and lines around it: a few lines alone rarely are enough.
+    assert "class Shelf1:" in shown and "return step_1_0" in shown
+    assert shown.count("\n") >= 60
+
+
+def test_reading_a_file_bit_by_bit_is_stopped(investigate: Investigate) -> None:
+    parts = [reading(n, n + 45, "shop.py") for n in range(1, 320, 46)]
+    done = investigate(
+        *parts, searching("def total_9"), reading(400, 405, "shop.py"), suspect("H1"), turns=10
+    )
+    answers = [json.loads(text)[0] for text in done.model.received[1:10]]
+    assert "Where its functions and classes begin:" in answers[2] and "class Shelf11:" in answers[2]
+    assert not any("Where its functions" in answer for n, answer in enumerate(answers) if n != 2)
+    assert "You have read 6 parts of shop.py in a row" in answers[6]
+    # The search shows the function that it found, and after it the file can be read again.
+    assert "def total_9(self):" in answers[7] and "return step_9_0" in answers[7]
+    assert "shop.py, lines" in answers[8]
+
+
+def test_a_lock_file_is_searched_and_not_read(investigate: Investigate) -> None:
+    done = investigate(
+        reading(path="uv.lock"),
+        searching("pack41"),
+        searching("pack41", path="uv.lock"),
+        searching("nothing", path="settings.py"),
+        reading(3, 9, "uv.lock"),
+        reading(100, 110, "uv.lock"),
+        reading(200, 210, "uv.lock"),
+        suspect("H1"),
+        turns=8,
+    )
+    whole, everywhere, entry, nothing, first, second, third = (
+        json.loads(text)[0] for text in done.model.received[1:8]
+    )
+    assert "Call search_files with the name of a package" in whole
+    assert everywhere == "(2 matches in uv.lock: give it as path to see them)"
+    own, other = entry.split("\n\n")
+    assert 'name = "pack41"\nversion = "41.0"' in own, "the entry of the package itself comes first"
+    assert 'name = "pack40"' in other
+    assert nothing == "settings.py does not contain 'nothing'."
+    assert "uv.lock, lines" in first and "uv.lock, lines" in second, "the original can still be read"
+    assert "Call search_files" in third
 
 
 def test_what_was_forgotten_can_be_read_again(investigate: Investigate) -> None:

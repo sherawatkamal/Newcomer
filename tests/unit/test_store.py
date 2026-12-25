@@ -32,6 +32,29 @@ def test_events_are_numbered_for_each_investigation(tmp_path: Path) -> None:
         assert [(event.seq, event.data["n"]) for event in store.events("one", after=1)] == [(2, 1), (3, 2)]
 
 
+def test_old_names_are_never_read_as_verified(tmp_path: Path) -> None:
+    """Before stage 5.2, two names of target_resolved had "verified" in them."""
+    old = "verified_without_regression_tests"
+    path = tmp_path / "db"
+    with EventStore(path) as store:
+        for name, verdict in (("fix1", old), ("fix2", "verified")):
+            store.append(
+                "one", "verification_finished", {"result": {"candidate_id": name, "verdict": verdict}}
+            )
+            change = {"hypothesis": "H1", "status": "repair_verified", "because_of": name}
+            store.append("one", "hypothesis_status_updated", change)
+        first, status, second, still = store.events("one")
+        assert first.data["result"] == {"candidate_id": "fix1", "verdict": "target_resolved"}
+        assert status.data["status"] == "target_resolved"
+        assert second.data["result"] == {"candidate_id": "fix2", "verdict": "verified"}
+        assert still.data["status"] == "repair_verified"
+        assert store.events("one", after=1)[0].data["status"] == "target_resolved", "also without the verdict"
+    with sqlite3.connect(path) as raw:
+        assert old in str(raw.execute("SELECT data FROM events WHERE seq = 1").fetchone()), (
+            "nothing is rewritten"
+        )
+
+
 def test_writers_in_several_processes_and_threads_never_share_a_number(tmp_path: Path) -> None:
     """They also create the database at the same moment."""
     path = tmp_path / "db"

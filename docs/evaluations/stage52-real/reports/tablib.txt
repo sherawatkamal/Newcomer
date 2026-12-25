@@ -1,0 +1,86 @@
+
+The investigation broke. The model failed: The model server answered 500:
+{"error":{"message":"XML syntax error on line 15: unexpected
+EOF","type":"api_error","param":null,"code":null}}
+
+  [x] Failure reproduced in 2 new containers
+  [ ] Diagnosis supported by experiments
+  [ ] Cause confirmed by a change that removed the failure
+  [ ] Repairs proposed: 0
+  [ ] Failure gone in another new container, with the saved patch
+  [ ] What worked before still works
+  [ ] Your checks of the behavior pass: 1
+
+  Command    python -c "import tablib; d = tablib.Dataset(); d.append(('',
+             'a')); d.append(('', 'b')); print(d.export('rst'))"
+  Setup      python -m pip install -e '.[all]' pytest pytest-cov
+  Expected   invalid width 0
+  Error      ValueError: invalid width 0 (must be > 0)
+  At         src/tablib/formats/_rst.py:82, in _row_to_lines
+  Run 1      failed, exit code 1
+  Run 2      failed, exit code 1
+  Ran on     Python 3.14.11, Debian GNU/Linux 13 (trixie), aarch64
+  Compared   same. The exit code, the errors, their messages and places are the
+             same.
+
+  Diagnosis  none
+  Agent      qwen3.5:9b: 6 replies, 0 changes in 0 rounds, 2 observations, 0
+             refused calls, 31264 tokens read and 1480 written, 82 of 116 s in
+             the model
+
+  H1         The column width calculation in _get_column_widths returns 0 when
+             all values in a column are empty strings, and textwrap requires
+             width > 0
+             -> supported. exp2 came out as predicted.
+    exp1     look: python -c "from tablib import Dataset; d = Dataset();
+             d.append(('', 'a')); d.append(('', 'b'));
+             print(d._get_column_widths(d))" => insufficient evidence,
+             prediction undecided. The observation itself failed with [...]
+    exp2     look: python -c "from tablib.formats._rst import ReSTFormat; from
+             tablib import Dataset; d = Dataset(); d.append(('', 'a'));
+             d.append(('', 'b')); print(ReSTFormat._get_column_widths(d))" =>
+             observed, prediction met. The observation came out as predicted.
+
+  H2         The _get_column_string_lengths function doesn't properly handle
+             empty strings when calculating column lengths
+             -> proposed. No experiment has decided it.
+
+  H3         The median calculation in _get_column_widths returns 0 for a list
+             containing only zeros
+             -> proposed. No experiment has decided it.
+
+  Limits     An observation can support a hypothesis, but never prove a cause.
+             File checks compare the container before and after. They miss a
+             file that was changed and changed back, and don't judge changes
+             outside the repo, such as in an installed test runner.
+
+  Everything recorded: newcomer investigate --show inv-20261225-125056-a60df9 --database ~/.newcomer/evaluations/stage52/real/real.db
+
+--- progress ---
+[newcomer] Loading qwen3.5:9b with a context window of 32768 tokens
+[newcomer] Investigation inv-20261225-125056-a60df9
+[newcomer] Run 1: container newcomer-2bec28653f15 started
+[newcomer] Run 2: container newcomer-f57f107985c2 started
+[newcomer] Run 2: python -m pip install -e '.[all]' pytest pytest-cov
+[newcomer] Run 1: python -m pip install -e '.[all]' pytest pytest-cov
+[newcomer] Run 2: python -c "import tablib; d = tablib.Dataset(); d.append(('', 'a')); d.append(('', 'b')); print(d.export('rst'))"
+[newcomer] Run 2: failed
+[newcomer] Run 1: python -c "import tablib; d = tablib.Dataset(); d.append(('', 'a')); d.append(('', 'b')); print(d.export('rst'))"
+[newcomer] Run 1: failed
+[newcomer] Preparing the image for the experiments
+[newcomer] prepare: python -m pip install -e '.[all]' pytest pytest-cov
+[newcomer] control: python -c "import tablib; d = tablib.Dataset(); d.append(('', 'a')); d.append(('', 'b')); print(d.export('rst'))"
+[newcomer] Agent: read src/tablib/formats/_rst.py, lines 1 to 115 of 269
+[newcomer] Agent: read src/tablib/formats/_rst.py, lines 190 to 269 of 269
+[newcomer] Agent: H1: The column width calculation in _get_column_widths returns 0 when all values in a column are empty strings, and textwrap requires width > 0
+[newcomer] Agent: H2: The _get_column_string_lengths function doesn't properly handle empty strings when calculating column lengths
+[newcomer] Agent: H3: The median calculation in _get_column_widths returns 0 for a list containing only zeros
+[newcomer] Agent: 0 changes and 1 observations to run
+[newcomer] exp1: python -c "from tablib import Dataset; d = Dataset(); d.append(('', 'a')); d.append(('', 'b')); print(d._get_column_widths(d))"
+[newcomer] exp1: insufficient evidence. The observation itself failed with exit code 1, which was not predicted. So its output decides nothing.
+[newcomer] Agent: 0 changes and 1 observations to run
+[newcomer] exp2: python -c "from tablib.formats._rst import ReSTFormat; from tablib import Dataset; d = Dataset(); d.append(('', 'a')); d.append(('', 'b')); print(ReSTFormat._get_column_widths(d))"
+[newcomer] exp2: observed. The observation came out as predicted.
+[newcomer] Diagnosis: error. The model failed: The model server answered 500: {"error":{"message":"XML syntax error on line 15: unexpected EOF","type":"api_error","param":null,"code":null}}
+
+[newcomer] Repair: not started. There is no diagnosis that the experiments support.

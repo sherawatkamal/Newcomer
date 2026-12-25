@@ -1,0 +1,12 @@
+diff --git a/package.json b/package.json
+index c9ba200f9c7ebe7f31f2a44df15cc8f80407de65..0fcf42a88ef83b1943317fee6d5f5f3615e250fb 100644
+--- a/package.json
++++ b/package.json
+@@ -35,6 +35,7 @@
+       "require": "./public/index.js"
+     },
+     "./public/": "./public/",
++    "./public/GraphQLUpload.js": "./public/GraphQLUpload.js",
+     "./package": "./package.json",
+     "./package.json": "./package.json"
+   },

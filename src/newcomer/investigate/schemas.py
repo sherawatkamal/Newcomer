@@ -641,6 +641,8 @@ class SuiteRun(Record):
     """With "counts", only failing tests, as far as the output names them."""
     problem: str = ""
     """Why it can't be used, such as too little memory."""
+    names_missing: str = ""
+    """Why the tests can't be told apart, although the runner names them. Then nothing counts as kept."""
 
 
 class SuiteComparison(Record):
@@ -649,7 +651,8 @@ class SuiteComparison(Record):
     command: str
     before: SuiteRun
     after: SuiteRun
-    result: Literal["kept", "regressed", "unclear", "nothing_to_keep"]
+    result: Literal["kept", "regressed", "unclear", "nothing_to_keep", "unproven"]
+    """unproven: no regression was seen, but the tests couldn't be compared one by one."""
     reason: str
     regressions: tuple[str, ...] = ()
     """Tests that passed before and don't now, or that fail and are new."""
@@ -679,7 +682,7 @@ class Check(Record):
     execution_id: str = ""
 
 
-Verdict = Literal["verified", "verified_without_regression_tests", "rejected", "inconclusive", "error"]
+Verdict = Literal["verified", "target_resolved", "rejected", "inconclusive", "error"]
 
 
 class VerificationResult(Record):
@@ -717,6 +720,35 @@ class Event(Record):
     at: datetime
     type: str
     data: dict[str, JsonValue]
+
+
+class FinalOutcome(Record):
+    """The end of an investigation in one record, for programs that show it."""
+
+    result: str
+    """The outcome that decides: of the repair, or else of the diagnosis, or else of the reproduction.
+    "unfinished" if it still runs or was killed."""
+    verified: bool
+    """Only true if a repair is verified. target_resolved is not."""
+    needs_review: bool
+    """A patch was accepted that nothing showed to be free of side effects."""
+    headline: str
+    reason: str
+    exit_code: int | None
+    candidate_id: str = ""
+    """The accepted repair, if there is one."""
+
+
+class Listed(Record):
+    """One line of the history."""
+
+    id: str
+    created_at: datetime
+    repo: str
+    command: str = ""
+    result: str
+    """As in FinalOutcome."""
+    verified: bool = False
 
 
 class Investigation(Record):

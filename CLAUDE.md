@@ -55,11 +55,16 @@ the other was `inconclusive`. Steps 5 and 6 are paused in favor of `investigate`
 
 Stages 0 to 8 are in the plan. Stages 0 (foundations), 1 (reproduce), 2 (experiments) and
 3 (verify) are done, and call no model. Stage 4 (the Diagnostic Agent) is done. Stage 5 (the Repairer)
-is done. Stage 5.1 (reliability) is built and waits for review: on five public projects, 3 of 4
-accepted patches were right and none was `verified` (`docs/evaluations/stage51-real/results.md`).
+is done. Stage 5.1 (reliability) is done: on five public projects, 3 of 4 accepted patches were right and
+none was `verified` (`docs/evaluations/stage51-real/results.md`). Stage 5.2 (Mocha, reading, demos,
+interfaces) is built and waits for review: 0 of 3 new projects repaired (`docs/evaluations/stage52-real/results.md`). Don't extend the engine
+or tune the prompts before that.
 
 - `newcomer investigate <path> --command "..."` runs the contract in two new containers.
-  `--show ID` shows a saved investigation, and `--json` all of it.
+  `--show ID` shows a saved investigation, `--list` all of them, and `--json` works with both.
+- Other programs rely on `docs/investigate-interfaces.md`. Keep what it names stable, and update it with the code.
+- `final_outcome()` in `report.py` is the one place that says how an investigation ended. Never show
+  `target_resolved` as verified. `store.py` translates the old name of that verdict when it reads.
 - Events and outputs go to `~/.newcomer/investigations.db`. `EventStore` redacts
   everything itself, and fingerprints are made from the saved text.
 - Its sample repos are in `fixtures-investigate/`, with the answers in
@@ -88,10 +93,15 @@ accepted patches were right and none was `verified` (`docs/evaluations/stage51-r
 - `--accept` commands are checks of the behavior: in the frozen contract, must pass with a patch whatever
   they did before, shown to an agent only after one rejected a patch. A file that only they name is protected.
 - An observation with `builds_on` sees those changes. Without it, it sees the original project.
-- Known gaps: Mocha's tests can't be read one by one (`suites.py`), and the agent can spend all its tokens
-  reading a file in small steps.
-- `tests/live/real.py` runs the cases of `docs/evaluations/stage51-real/cases.json` and grades them later with
-  `grading.json`, which no agent may see.
+- Mocha's tests count by name only if its indentation, totals and list of failures agree. Otherwise
+  `names_missing` is set and the best verdict is `target_resolved`. Other runners without names (`unittest`,
+  plain exit codes) can still be `verified`.
+- `tool_loop.py` widens short reads to the whole function (`regions.py`), refuses many reads in a row without a
+  search or an experiment, and refuses to page through lock files. Search shows a package's whole entry.
+- Known bugs, found by the 5.2 evaluation and not fixed: after shortening, `_estimate()` in `openai_compatible.py` counts
+  reasoning that the server drops, so a conversation can seem full; and one HTTP 500 of the model server ends a run.
+- `tests/live/real.py` runs the cases of `docs/evaluations/STAGE/cases.json` and grades them later with
+  `grading.json`, which no agent may see. `tests/live/demo.py` makes the examples in `docs/demos/`.
 - `tests/live/investigate.py` evaluates the agent on the broken repos, with `--fix` the repair too. Its rubric is written before the
   runs, and results are never replaced.
 - In a container of the base image, `docker diff` lists every repo file as added. Compare

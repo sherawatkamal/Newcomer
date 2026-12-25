@@ -342,6 +342,7 @@ class _Agent(ToolLoop):
             self.news = []
         self.log(f"Agent: {changes} changes and {len(runs) - changes} observations to run")
         results = await self.laboratory.run_round(list(proposals.values()))
+        self._progress()
         seen = [f"{r.experiment_id}: {r.outcome}, prediction {r.prediction}" for r in results]
         self.last_round = seen if new else self.last_round + seen
         minutes = max(0, self.deadline - asyncio.get_running_loop().time()) / 60

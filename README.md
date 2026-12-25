@@ -139,6 +139,10 @@ may still be wrong**: your command passes, but the program may now do the wrong 
 error. In our own evaluations, three of ten accepted patches were like that. If no repair is accepted,
 you still get the diagnosis, with exit code 1.
 
+**Expect it to fail often.** With the small local model, single runs on eight failures of public projects gave three
+right patches, one wrong one and four without a patch. None was "Repair verified". See the
+[evaluations](docs/investigate-evaluation.md), and [three example runs](docs/demos/README.md).
+
 ### Say what the program should do
 
 `--accept` adds a check of the behavior you expect. It must succeed with the repair, also if it
@@ -219,18 +223,20 @@ that must succeed whatever it did before. Your own files are never changed: `git
 | Verdict | Exit code | |
 |---|---|---|
 | `verified` | 0 | The failure is gone, and what passed before still passes |
-| `verified_without_regression_tests` | 3 | The failure is gone, but no test could show if something else broke. Needs your review |
+| `target_resolved` | 3 | The failure is gone, but no test could show if something else broke. Needs your review |
 | `rejected` | 1 | It still fails, breaks something, fails an `--accept` check, or touches tests, their settings or CI files |
 | `inconclusive` | 5 | Not enough evidence |
 | `error` | 2 | The check itself failed |
 
-Tests are compared by name for pytest and `node --test`, by number for `unittest`, and by exit
-code for anything else. "Verified" doesn't mean proven correct: tests can miss mistakes, so read
+Tests are compared by name for pytest, `node --test` and Mocha, by number for `unittest`, and by exit
+code for anything else. If Mocha's output doesn't name each test for certain, for example because of
+another reporter, the result is at most `target_resolved`. "Verified" doesn't mean proven correct: tests can miss mistakes, so read
 the patch. It is saved unchanged in `~/.newcomer/patches/`, and you get a warning if it seems to
 contain a secret.
 
 The results and the output of the commands are saved on your computer, in
-`~/.newcomer/investigations.db`. `--show` with an investigation's ID shows one again.
+`~/.newcomer/investigations.db`. `--list` lists them, and `--show` with an investigation's ID shows one
+again. Other programs can use both with `--json`: see [the interfaces](docs/investigate-interfaces.md).
 
 ## Safety
 
