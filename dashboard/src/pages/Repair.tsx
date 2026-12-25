@@ -4,7 +4,7 @@ import { Checks, Executions, Limits, OlderRuleNote, RepairStatus, Suites, Target
 import type { Shown } from "../components/OutputDialog";
 import { OutputDialog } from "../components/OutputDialog";
 import { Bullets, Button, Code, Facts, Loading, Mark, PageTitle, Panel, Problem } from "../components/ui";
-import { investigationUrl, useGet } from "../lib/api";
+import { download, investigationUrl, useGet } from "../lib/api";
 import { duration, plural } from "../lib/format";
 import { useLive } from "../lib/live";
 import { Link } from "../lib/router";
@@ -63,11 +63,16 @@ export function Repair({ id, candidate }: { id: string; candidate: string }) {
 
 function Download({ id, state, patch }: { id: string; state: RepairState; patch: PatchPart }) {
   const [known, setKnown] = useState(false);
+  const [problem, setProblem] = useState("");
   if (!patch.downloadable) {
     return <Panel title="Download"><p className="text-sm text-soft">Only a patch that the verifier accepted can be downloaded.</p></Panel>;
   }
   const blocked = patch.needs_acknowledgement && !known;
-  const href = `${investigationUrl(id)}/repairs/${encodeURIComponent(patch.candidate_id)}/patch/download${patch.needs_acknowledgement ? "?acknowledged=true" : ""}`;
+  const path = `${investigationUrl(id)}/repairs/${encodeURIComponent(patch.candidate_id)}/patch/download${patch.needs_acknowledgement ? "?acknowledged=true" : ""}` as const;
+  const save = () => {
+    setProblem("");
+    download(path, state.patch?.file ?? "fix.patch").catch((error: unknown) => setProblem(error instanceof Error ? error.message : String(error)));
+  };
   return (
     <Panel title="Download" action={patch.needs_acknowledgement ? <Mark tone="warn">Needs your review</Mark> : undefined}>
       {patch.needs_acknowledgement && (
@@ -76,7 +81,8 @@ function Download({ id, state, patch }: { id: string; state: RepairState; patch:
           <span>{state.patch?.seems_secret ? "The patch may contain a secret. " : ""}{state.result?.verdict === "verified" ? "I have read the patch." : "I have read the patch, and I know that it is not verified."}</span>
         </label>
       )}
-      <Button look="primary" disabled={blocked} onClick={() => { window.location.assign(href); }}>Download patch</Button>
+      <Button look="primary" disabled={blocked} onClick={save}>Download patch</Button>
+      {problem && <div className="mt-3"><Problem>{problem}</Problem></div>}
       <p className="mt-3 text-[13px] text-soft">Newcomer never changes your repository. To use the patch, run this there yourself:</p>
       <pre className="mt-2 whitespace-pre-wrap rounded bg-ground p-3 font-mono text-xs text-soft [overflow-wrap:anywhere]">git apply ~/Downloads/{state.patch?.file}</pre>
     </Panel>

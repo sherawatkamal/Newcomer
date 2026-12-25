@@ -20,7 +20,7 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
-      "^/(api/|open)": {
+      "^/api/": {
         target: server,
         changeOrigin: true,
         configure: (proxy) => {

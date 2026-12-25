@@ -73,8 +73,11 @@ If a record says that a repair was verified but has no such verdict of the verif
 
 ## Security
 
-- It listens on `127.0.0.1` only. Each start makes a new random key. The printed link puts it into a cookie
-  that scripts can't read, and every other request without it is refused.
+- It listens on `127.0.0.1` only. Each start makes a new random key, and the API refuses every request without
+  it. Only the pages themselves, which hold no data, load without it.
+- The key is not a cookie, because browsers send cookies to every port of a host, and so to any other local web
+  server. It is in the part of the link after `#`, which browsers send to no server. The page removes it from
+  the address, keeps it in storage that belongs to the dashboard's own port, and sends it in a header.
 - The `Host` header must be the dashboard's own, against DNS rebinding. A change needs the dashboard's own
   `Origin`. There is no CORS.
 - The pages may load nothing from other servers. FastAPI's telemetry is switched off.
@@ -89,9 +92,10 @@ If a record says that a repair was verified but has no such verdict of the verif
 These protections are not complete:
 
 - A program that runs as you can read the same files and the link.
-- Browsers send cookies to every port of a host. If you open another local web server in the same browser, on
-  `127.0.0.1`, that *server* receives the dashboard's key and could use it. Other *pages* can't. Don't open local
-  servers that you don't trust while the dashboard runs.
+- The page's own scripts can read the key. The pages may run only scripts that come with Newcomer.
+- The browser may keep the link in its history. The key in it is useless once the server has stopped.
+- Browsers can't tell apart two servers that used the same port at different times. If a server that you don't
+  trust ran on this port before, use another `--port`.
 - On some systems the link is briefly visible to other users of the computer while the browser opens. Use
   `--no-open` there.
 
@@ -113,7 +117,7 @@ uv sync
 cd dashboard && npm ci
 
 # With live reload, in two terminals:
-uv run newcomer serve --no-open       # prints http://127.0.0.1:8765/open?token=...
+uv run newcomer serve --no-open       # prints http://127.0.0.1:8765/#key=...
 npm run dev                           # then open the same link with port 5173
 
 # As it is installed:

@@ -73,10 +73,9 @@ async def _run(listener: socket.socket, settings: Settings, *, open_browser: boo
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         asyncio.get_running_loop().add_signal_handler(number, stop, number)
 
-    link = f"http://{HOST}:{port}/open?token={access.token}"
-    log(f"Dashboard: {link}")
+    log(f"Dashboard: {access.link}")
     log("Only this link gives access. Stop with Ctrl+C.")
-    opening = asyncio.create_task(asyncio.to_thread(webbrowser.open, link)) if open_browser else None
+    opening = asyncio.create_task(asyncio.to_thread(webbrowser.open, access.link)) if open_browser else None
     await server.serve(sockets=[listener])
     if opening:
         await asyncio.wait({opening}, timeout=1)

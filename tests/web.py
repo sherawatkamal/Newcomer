@@ -39,7 +39,7 @@ class Dashboard:
     access: Access
     jobs: Jobs
     client: httpx2.Client
-    """With the cookie and the origin of the real page."""
+    """With the key and the origin of the real page."""
     stop: Callable[[], None]
 
     @property
@@ -47,7 +47,7 @@ class Dashboard:
         return f"http://127.0.0.1:{self.port}"
 
     def stranger(self, **headers: str) -> httpx2.Client:
-        """Without a cookie."""
+        """Without the key."""
         return httpx2.Client(base_url=self.url, headers=headers, trust_env=False)
 
     def start(self, repo: Path, command: str, mode: str = "reproduce", **more: Any) -> httpx2.Response:
@@ -109,8 +109,10 @@ def dashboard(
                 time.sleep(0.01)
             with httpx2.Client(
                 base_url=f"http://127.0.0.1:{port}",
-                headers={"Origin": f"http://127.0.0.1:{port}"},
-                cookies={access.cookie: access.token},
+                headers={
+                    "Origin": f"http://127.0.0.1:{port}",
+                    "Authorization": f"Bearer {access.key}",
+                },
                 trust_env=False,
                 timeout=30,
             ) as client:

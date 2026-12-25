@@ -11,7 +11,7 @@ export interface Shown { id: string; command?: string }
 export function OutputDialog({ investigation, shown, onClose }: { investigation: string; shown: Shown; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [first, setFirst] = useState<number | null>(null);
-  const path = `${investigationUrl(investigation)}/outputs/${encodeURIComponent(shown.id)}${first ? `?first_line=${first}` : ""}`;
+  const path = `${investigationUrl(investigation)}/outputs/${encodeURIComponent(shown.id)}${first ? `?first_line=${first}` : ""}` as const;
   const { data, error } = useGet<OutputPart>(path);
 
   useEffect(() => { dialog.current?.showModal(); }, []);

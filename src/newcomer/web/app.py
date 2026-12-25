@@ -12,7 +12,7 @@ from typing import Annotated
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi import Path as PathNumber
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -107,14 +107,6 @@ def make_app(settings: Settings, access: Access) -> FastAPI:
             patch,
             read_patch(settings.database, investigation_id, candidate_id, patch),
         )
-
-    @app.get("/open", include_in_schema=False)
-    async def open_page(token: str = "") -> Response:
-        if not access.fits(token):
-            raise HTTPException(401, "This link is no longer valid. Use the one that newcomer serve printed.")
-        response = RedirectResponse("/", 303)
-        response.set_cookie(access.cookie, access.token, httponly=True, samesite="strict", path="/")
-        return response
 
     @app.get("/api/investigations")
     async def list_investigations() -> list[Summary]:

@@ -3,7 +3,6 @@
 import asyncio
 import hashlib
 import json
-import re
 import signal
 import socket
 from collections.abc import Iterator
@@ -89,24 +88,77 @@ def server(database: Path) -> Iterator[Dashboard]:
 # --- Who gets an answer ---
 
 
-def test_only_the_printed_link_gives_access(server: Dashboard) -> None:
+PROTECTED = [
+    "/api/investigations", f"/api/investigations/{ONE}",
+    f"/api/investigations/{ONE}/repairs/fix1/patch/download",
+    "/api/stream", "/api/diagnostics", "/api/nothing", "/%61pi/investigations",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("path", PROTECTED)
+def test_only_the_key_of_the_printed_link_gives_access(server: Dashboard, path: str) -> None:
+    key = server.access.key
+    assert server.access.link == f"{server.url}/#key={key}" and len(key) >= 43
+    wrong = [
+        "",
+        "Bearer",
+        f"Bearer {key}x",
+        f"Bearer {key[:-1]}",
+        key,
+        f"Basic {key}",
+        "Bearer \xfc",
+    ]
     with server.stranger() as stranger:
-        assert stranger.get("/api/investigations").status_code == 401
-        assert "terminal" in stranger.get("/").text
-        assert stranger.get("/open", params={"token": "wrong"}).status_code == 401
-        assert stranger.get("/open", params={"token": "ü"}).status_code == 401
-        opened = stranger.get("/open", params={"token": server.access.token})
-        assert opened.status_code == 303 and opened.headers["location"] == "/"
-        cookie = opened.headers["set-cookie"].lower()
-        assert "httponly" in cookie and "samesite=strict" in cookie
-        assert stranger.get("/api/investigations").json() == []
+        for given in wrong:
+            answer = stranger.get(path, headers=[(b"Authorization", given.encode("latin-1"))])
+            assert answer.status_code == 401, given
+        twice = [("Authorization", f"Bearer {key}"), ("Authorization", "Bearer x")]
+        assert stranger.get(path, headers=twice).status_code == 401
+
+
+def test_the_key_works_only_where_the_page_puts_it(server: Dashboard) -> None:
+    """Never where a browser adds it by itself, or where it would end up in histories and logs."""
+    key = server.access.key
+    with server.stranger() as stranger:
+        for cookie in (f"newcomer_{server.port}={key}", f"key={key}", f"Authorization=Bearer {key}"):
+            assert stranger.get("/api/investigations", headers={"Cookie": cookie}).status_code == 401
+        for name in ("key", "token", "authorization"):
+            assert stranger.get("/api/investigations", params={name: key}).status_code == 401
+        assert stranger.get("/api/investigations", headers={"Authorization": f"Bearer {key}"}).json() == []
+
+
+def test_no_cookie_is_ever_set_and_no_answer_tells_the_key(database: Path) -> None:
+    static = database.parent / "static"
+    (static / "assets").mkdir(parents=True)
+    (static / "index.html").write_text("THE PAGE")
+    save(database, ONE)
+    with dashboard(database) as server, server.stranger() as stranger:
+        for client in (server.client, stranger):
+            for path in ("/", "/history", "/open", f"/open?token={server.access.key}", *PROTECTED):
+                if path == "/api/stream":
+                    continue  # never ends
+                answer = client.get(path)
+                assert "set-cookie" not in answer.headers
+                assert server.access.key not in answer.text + str(answer.headers.multi_items())
+        assert stranger.get("/history").text == "THE PAGE", "the page itself holds no data"
+
+
+def test_a_link_from_elsewhere_opens_the_page_but_reaches_no_data(database: Path) -> None:
+    static = database.parent / "static"
+    (static / "assets").mkdir(parents=True)
+    (static / "index.html").write_text("THE PAGE")
+    followed = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"}
+    with dashboard(database) as server:
+        assert server.client.get("/", headers=followed).status_code == 200
+        assert server.client.get("/api/investigations", headers=followed).status_code == 403
+        assert server.client.get("/", headers={**followed, "Sec-Fetch-Mode": "no-cors"}).status_code == 403
 
 
 HOSTS = ["evil.example", "evil.example:{port}", "127.0.0.1", "127.0.0.1:1", "localhost.evil.example:{port}"]
 
 
 @pytest.mark.parametrize("host", HOSTS)
-def test_dns_rebinding_gets_no_answer_even_with_the_cookie(server: Dashboard, host: str) -> None:
+def test_dns_rebinding_gets_no_answer_even_with_the_key(server: Dashboard, host: str) -> None:
     answer = server.client.get("/api/investigations", headers={"Host": host.format(port=server.port)})
     assert answer.status_code == 421
 
@@ -122,8 +174,7 @@ def test_other_websites_can_not_start_or_cancel_anything(server: Dashboard, orig
 
 
 def test_a_change_must_say_where_it_comes_from(server: Dashboard) -> None:
-    cookie = f"{server.access.cookie}={server.access.token}"
-    with server.stranger(Cookie=cookie) as without_origin:
+    with server.stranger(Authorization=f"Bearer {server.access.key}") as without_origin:
         assert without_origin.get("/api/investigations").status_code == 200
         assert without_origin.post("/api/investigations", json={}).status_code == 403
     for site in ("cross-site", "same-site"):
@@ -194,8 +245,7 @@ def test_pages_never_lead_to_other_files(database: Path, path: str) -> None:
         assert server.client.get("/history").text == "THE PAGE"
         assert server.client.get("/assets/a.js").text == "THE SCRIPT"
         with socket.create_connection(("127.0.0.1", server.port)) as raw:  # clients would tidy up the path
-            cookie = f"{server.access.cookie}={server.access.token}"
-            head = [f"GET {path} HTTP/1.1", f"Host: 127.0.0.1:{server.port}", f"Cookie: {cookie}"]
+            head = [f"GET {path} HTTP/1.1", f"Host: 127.0.0.1:{server.port}"]
             raw.sendall("\r\n".join([*head, "Connection: close", "", ""]).encode())
             answer = b"".join(iter(lambda: raw.recv(65536), b""))
         assert b"SECRET" not in answer and b"root:" not in answer
@@ -756,9 +806,8 @@ def test_a_server_that_is_not_ollama_is_a_problem_and_not_a_crash() -> None:
 
 def test_the_command_prints_a_link_that_works_and_stops(tmp_path: Path) -> None:
     run = Cli("serve", "--no-open", "--port", "0", "--database", tmp_path / "db")
-    link = run.until(r"Dashboard: (http://127\.0\.0\.1:\d+/open\?token=\S+)")[1]
-    with httpx2.Client(trust_env=False) as client:
-        client.get(link)
-        assert client.get(re.sub("/open.*", "/api/investigations", link)).json() == []
+    found = run.until(r"Dashboard: (http://127\.0\.0\.1:\d+)/#key=(\S+)")
+    with httpx2.Client(trust_env=False, headers={"Authorization": f"Bearer {found[2]}"}) as client:
+        assert client.get(f"{found[1]}/api/investigations").json() == []
     run.signal_group(signal.SIGINT)
     assert run.finish(20).code == 130
