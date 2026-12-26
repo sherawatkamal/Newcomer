@@ -21,7 +21,7 @@ Newcomer runs your project in fresh Docker containers, with an AI model on your 
 ## Requirements
 
 - **macOS or Linux.** Windows is not supported for now.
-- Python 3.11 or newer. The source also needs [uv](https://docs.astral.sh/uv/)
+- Python 3.11 or newer
 - Docker, installed and running
 - Git
 - [Ollama](https://ollama.com), installed and running, with a model that can use
@@ -29,20 +29,44 @@ Newcomer runs your project in fresh Docker containers, with an AI model on your 
   8 GB of free memory, on top of what Docker uses. Without a model, only the parts that
   need none work.
 
-Until the first release is on [PyPI](https://pypi.org/project/newcomer/), use the source, which needs uv:
+## Install
+
+Newcomer is on [PyPI](https://pypi.org/project/newcomer/). In a virtual environment, install it with the dashboard:
 
 ```sh
-git clone https://github.com/sherawatkamal/Newcomer.git newcomer
-cd newcomer
+python3 -m venv newcomer-env && . newcomer-env/bin/activate
+pip install 'newcomer[web]==0.1.0a0'
+```
+
+The package contains the dashboard's built pages, so you need no Node.js, npm or uv. Then check your computer:
+
+```sh
+newcomer doctor
+```
+
+`doctor` checks all of the requirements, and says what to do about what is missing. It installs and
+changes nothing.
+
+### Command line only
+
+Without the dashboard, there are fewer dependencies. Everything except `newcomer serve` works:
+
+```sh
+pip install 'newcomer==0.1.0a0'
+```
+
+### From the source
+
+Only to change Newcomer itself. This needs [uv](https://docs.astral.sh/uv/):
+
+```sh
+git clone https://github.com/sherawatkamal/Newcomer.git
+cd Newcomer
 uv run newcomer doctor
 ```
 
-Once it is there, `pip install newcomer` is enough, or `pip install 'newcomer[web]'` with the dashboard. The package
-contains the dashboard's built pages, so it needs no Node.js, npm or uv. The commands below are for the source:
-with the package, leave out `uv run`.
-
-`doctor` checks all of the above, and says what to do about what is missing. It installs and
-changes nothing.
+Put `uv run` before the commands below. The dashboard's pages must be built first, which needs Node.js: see
+[its documentation](https://github.com/sherawatkamal/Newcomer/blob/main/docs/dashboard.md#develop).
 
 ## Test a README
 
@@ -52,10 +76,10 @@ Download the model once:
 ollama pull qwen3.5:9b
 ```
 
-From this folder, pass the root folder of any git repository:
+Pass the root folder of any git repository:
 
 ```sh
-uv run newcomer path/to/repo
+newcomer path/to/repo
 ```
 
 The first run builds a container image of about 2 GB, which takes a few minutes.
@@ -91,20 +115,20 @@ To rebuild the report of an earlier run from its JSON file, without running
 anything:
 
 ```sh
-uv run newcomer report path/to/log.json
+newcomer report path/to/log.json
 ```
 
 ## Choose a model
 
 To choose another Ollama model, pass `--model`. For all options, run
-`uv run newcomer --help`.
+`newcomer --help`.
 
 ## Run a single command
 
 To run one command on a fresh copy of a repo, without a model:
 
 ```sh
-uv run newcomer path/to/repo --run "ls -la"
+newcomer path/to/repo --run "ls -la"
 ```
 
 ## Investigate a failing command
@@ -112,7 +136,7 @@ uv run newcomer path/to/repo --run "ls -la"
 > **Experimental with `--diagnose` and `--fix`.** They were only tried on small and medium projects, with a small model.
 
 ```sh
-uv run newcomer investigate path/to/repo --command "npm test" --fix
+newcomer investigate path/to/repo --command "npm test" --fix
 ```
 
 This reproduces the failure, finds the cause, writes a patch, and verifies that patch from scratch.
@@ -122,7 +146,7 @@ part alone, as described below.
 ### Reproduce a failure
 
 ```sh
-uv run newcomer investigate path/to/repo --command "npm test" --expect "503 !== 500"
+newcomer investigate path/to/repo --command "npm test" --expect "503 !== 500"
 ```
 
 This finds the setup commands in the project's files, then runs the setup and the
@@ -139,7 +163,7 @@ clear, 4 if something needed isn't available, and 2 for an error.
 ### Let the model find the cause
 
 ```sh
-uv run newcomer investigate path/to/repo --command "npm test" --diagnose
+newcomer investigate path/to/repo --command "npm test" --diagnose
 ```
 
 A model on your computer reads the files it needs, suggests explanations, and tests them with
@@ -176,7 +200,7 @@ right patches, one wrong one and four without a patch. None was "Repair verified
 fails now. For example, for a cache that should keep values for 15 minutes:
 
 ```sh
-uv run newcomer investigate path/to/repo --command "node src/main.js" --fix \
+newcomer investigate path/to/repo --command "node src/main.js" --fix \
   --accept "node -e 'require(\"assert\").equal(require(\"./config/default.json\").cacheSeconds, 900)'"
 ```
 
@@ -211,7 +235,7 @@ in `plan.json`:
 ```
 
 ```sh
-uv run newcomer investigate path/to/repo --command "python -m pytest" --experiments plan.json
+newcomer investigate path/to/repo --command "python -m pytest" --experiments plan.json
 ```
 
 Each experiment runs in a container of its own, two at a time if there is enough memory.
@@ -239,7 +263,7 @@ Write the repair as exact edits: `old` must occur exactly once in the file. For 
 ```
 
 ```sh
-uv run newcomer investigate path/to/repo --command "npm test" --repairs repairs.json
+newcomer investigate path/to/repo --command "npm test" --repairs repairs.json
 ```
 
 Newcomer turns the edits into a Git patch and applies it to a fresh copy in a new container.
@@ -270,12 +294,10 @@ again. Other programs can use both with `--json`: see [the interfaces](https://g
 
 ### Use the dashboard
 
-To start, watch and read investigations in a browser. From the source, build its pages first, which needs
-Node.js 22.18 or newer. With `newcomer[web]` from PyPI, once it is there, only `newcomer serve` is needed.
+To start, watch and read investigations in a browser, with `newcomer[web]` installed:
 
 ```sh
-(cd dashboard && npm ci && npm run build)   # once, to build the pages
-uv run --extra web newcomer serve
+newcomer serve
 ```
 
 It runs only on your computer, and only the link that it prints gives access. It uses the same verdicts as above, and never

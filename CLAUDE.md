@@ -48,7 +48,7 @@ or the README apply to README mode only; everything else applies to both.
 6. Release prep: README, `newcomer doctor` (checks Docker and the configured
    model provider), CI. Then test on 10 real open-source repos.
 
-The alpha is being prepared: `docs/releasing.md` has the steps. `website/` is the public site, not part of the package. `newcomer doctor` (`doctor.py`) only looks: it must never
+0.1.0-alpha is released: `newcomer 0.1.0a0` is on PyPI since 2026-12-25. `docs/releasing.md` has the steps for the next release. `website/` is the public site, not part of the package. `newcomer doctor` (`doctor.py`) only looks: it must never
 install, start or build anything.
 
 Steps 1 to 4 are done. In step 3, 14 of 15 runs of the fixtures were correct, and

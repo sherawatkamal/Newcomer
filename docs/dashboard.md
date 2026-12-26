@@ -5,15 +5,19 @@ same engine, limits and database as `newcomer investigate`, so investigations fr
 
 ## Use it
 
-From a copy of the repository. Building the pages needs Node.js 22.18 or newer, with npm:
+Install Newcomer with the dashboard from [PyPI](https://pypi.org/project/newcomer/), in a virtual environment with
+Python 3.11 or newer, on macOS or Linux:
 
 ```
-(cd dashboard && npm ci && npm run build)   # once, to build the pages
-uv run --extra web newcomer serve
+pip install 'newcomer[web]==0.1.0a0'
+newcomer serve
 ```
 
-Once the first release is on [PyPI](https://pypi.org/project/newcomer/), `pip install 'newcomer[web]'` and `newcomer serve`
-are enough. The package contains the built pages, so it needs no Node.js, npm or uv.
+The package contains the built pages, so it needs no Node.js, npm or uv. Investigations also need Git and Docker, and
+the modes Diagnose and Repair, which are experimental, need [Ollama](https://ollama.com) with a model. `newcomer doctor`
+checks all of this. To run the dashboard from the source, see [Develop](#develop).
+
+`pip install 'newcomer==0.1.0a0'` installs only the command line, without the dashboard.
 
 The browser opens by itself. The printed link gives access until the server stops. Ctrl+C stops a running
 investigation, removes its containers, and then ends the server.
@@ -112,7 +116,8 @@ These protections are not complete:
 
 ## Develop
 
-Building or changing the pages needs Node.js 22.18 or newer. The installed package doesn't.
+Running the dashboard from the source needs [uv](https://docs.astral.sh/uv/), and Node.js 22.18 or newer with npm, because the
+pages must be built first. The installed package needs neither.
 
 ```
 uv sync
